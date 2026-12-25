@@ -5,14 +5,32 @@ use crate::host::PluginError;
 use crate::ui_tree::{MAX_UI_NODES, UiNode};
 use data_engine::SensorSnapshot;
 use rhai::{AST, Dynamic, Engine, Scope};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-/// Executes a Rhai plugin script with strict resource limits and capability gating.
+const MAX_KV_KEYS: usize = 64;
+const MAX_KV_VALUE_LEN: usize = 1024;
+
+/// Executes a Rhai plugin script with strict resource limits, capability gating,
+/// optional persistent KV state (`state_get`/`state_set`), and optional action dispatch.
 pub fn run_rhai_script(
     source: &str,
     grants: &CapabilityGrantSet,
     sensors: &SensorSnapshot,
     fft_peak: f32,
+) -> Result<UiNode, PluginError> {
+    let mut kv = BTreeMap::new();
+    run_rhai_script_with_state(source, grants, sensors, fft_peak, &mut kv, None)
+}
+
+/// Executes a Rhai plugin script with mutable per-plugin KV state and optional UI button action.
+pub fn run_rhai_script_with_state(
+    source: &str,
+    grants: &CapabilityGrantSet,
+    sensors: &SensorSnapshot,
+    fft_peak: f32,
+    state: &mut BTreeMap<String, String>,
+    action: Option<&str>,
 ) -> Result<UiNode, PluginError> {
     let mut engine = Engine::new();
     // Resource guardrails against runaway scripts.
@@ -69,6 +87,28 @@ pub fn run_rhai_script(
     engine.register_fn("has_audio_fft", move || -> bool { can_fft });
     engine.register_fn("can_http", move |domain: &str| -> bool {
         grants_http.can_http_get(domain)
+    });
+
+    let act = action.unwrap_or("").to_string();
+    engine.register_fn("action_name", move || -> String { act.clone() });
+
+    let kv = Arc::new(Mutex::new(state.clone()));
+    let kv_get = Arc::clone(&kv);
+    engine.register_fn("state_get", move |key: &str| -> String {
+        kv_get
+            .lock()
+            .ok()
+            .and_then(|m| m.get(key).cloned())
+            .unwrap_or_default()
+    });
+    let kv_set = Arc::clone(&kv);
+    engine.register_fn("state_set", move |key: &str, val: &str| {
+        if let Ok(mut m) = kv_set.lock()
+            && (m.contains_key(key) || m.len() < MAX_KV_KEYS)
+        {
+            let truncated: String = val.chars().take(MAX_KV_VALUE_LEN).collect();
+            m.insert(key.chars().take(128).collect(), truncated);
+        }
     });
 
     let emitted = Arc::new(Mutex::new(Vec::<UiNode>::new()));
@@ -141,6 +181,10 @@ pub fn run_rhai_script(
     let _: Dynamic = engine
         .eval_ast_with_scope(&mut scope, &ast)
         .map_err(|e| PluginError::Rhai(e.to_string()))?;
+
+    if let Ok(updated) = kv.lock() {
+        *state = updated.clone();
+    }
 
     let children = emitted.lock().map(|g| g.clone()).unwrap_or_default();
     let tree = UiNode::Column {

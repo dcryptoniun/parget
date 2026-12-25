@@ -254,6 +254,56 @@ fn slugify(name: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
+/// Imports a Rainmeter `.rmskin` ZIP package, extracting and converting every safe `.ini` skin entry.
+///
+/// Rejects path-traversal entries and skips files larger than 2 MiB to prevent ZIP bombs.
+pub fn import_rainmeter_rmskin(
+    rmskin_path: &std::path::Path,
+) -> Result<Vec<(SkinLayout, RainmeterImportReport)>, String> {
+    use std::io::Read;
+    const MAX_INI_BYTES: u64 = 2 * 1024 * 1024;
+    let file = std::fs::File::open(rmskin_path)
+        .map_err(|e| format!("failed to open {}: {e}", rmskin_path.display()))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| format!("invalid .rmskin archive {}: {e}", rmskin_path.display()))?;
+
+    let mut results = Vec::new();
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("zip entry error at {i}: {e}"))?;
+        let name = entry
+            .name()
+            .map_err(|e| format!("invalid entry name at {i}: {e}"))?
+            .to_string();
+        if name.contains("..") || name.starts_with('/') || name.starts_with('\\') {
+            continue;
+        }
+        if !name.to_ascii_lowercase().ends_with(".ini") || entry.is_dir() {
+            continue;
+        }
+        if entry.size() > MAX_INI_BYTES {
+            continue;
+        }
+        let mut buf = String::new();
+        entry
+            .by_ref()
+            .take(MAX_INI_BYTES)
+            .read_to_string(&mut buf)
+            .map_err(|e| format!("failed to read {name}: {e}"))?;
+        let lower = buf.to_ascii_lowercase();
+        if !lower.contains("[meter") && !lower.contains("[measure") {
+            continue;
+        }
+        let skin_name = std::path::Path::new(&name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("ImportedSkin");
+        results.push(import_rainmeter_ini(skin_name, &buf));
+    }
+    Ok(results)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,5 +357,28 @@ H=60
         assert_eq!(report.meters_converted, 3);
         assert!(report.warnings.is_empty());
         assert_eq!(layout.widgets[0].meters.len(), 3);
+    }
+
+    #[test]
+    fn imports_rainmeter_rmskin_zip_and_blocks_traversal() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("demo.rmskin");
+        let file = std::fs::File::create(&path).expect("create");
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+
+        zip.start_file("Skins/Demo/Clock.ini", opts).expect("start");
+        zip.write_all(b"[MeasureT]\nMeasure=Time\n[MeterT]\nMeter=String\nMeasureName=MeasureT\n")
+            .expect("write");
+        zip.start_file("../Evil.ini", opts).expect("start evil");
+        zip.write_all(b"[MeasureC]\nMeasure=CPU\n[MeterC]\nMeter=Bar\n")
+            .expect("write evil");
+        zip.finish().expect("finish");
+
+        let imported = import_rainmeter_rmskin(&path).expect("import rmskin");
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].0.name, "Clock");
+        assert_eq!(imported[0].1.meters_converted, 1);
     }
 }

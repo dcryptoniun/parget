@@ -5,7 +5,9 @@
 pub mod rainmeter_import;
 pub mod studio;
 
-pub use rainmeter_import::{RainmeterImportReport, import_rainmeter_ini, parse_rainmeter_color};
+pub use rainmeter_import::{
+    RainmeterImportReport, import_rainmeter_ini, import_rainmeter_rmskin, parse_rainmeter_color,
+};
 pub use studio::{WidgetPreset, WidgetStudio};
 
 use data_engine::MeasureKind;

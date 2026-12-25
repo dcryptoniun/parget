@@ -152,3 +152,14 @@ pub fn apply_window_backdrop(
 pub fn pin_window_bottom(_hwnd: isize) -> WinBridgeResult<()> {
     Ok(())
 }
+
+/// Logs requested launch target on non-Windows hosts without executing arbitrary commands.
+pub fn shell_open(target: &str) -> WinBridgeResult<()> {
+    tracing::info!(target, "simulated shell_open launch");
+    Ok(())
+}
+
+/// Returns `0` on non-Windows hosts where Explorer `TaskbarCreated` is absent.
+pub fn taskbar_created_message_id() -> WinBridgeResult<u32> {
+    Ok(0)
+}

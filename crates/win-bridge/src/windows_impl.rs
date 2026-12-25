@@ -485,3 +485,43 @@ pub fn set_native_lockscreen_image(_image_path: &Path) -> WinBridgeResult<bool> 
     // Requires sparse MSIX package identity (`mayank.parget`) registered on Windows 11.
     Ok(false)
 }
+
+/// Launches an app, Windows URI (`ms-settings:`), or URL via `ShellExecuteW`.
+pub fn shell_open(target: &str) -> WinBridgeResult<()> {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let mut wide: Vec<u16> = target.encode_utf16().collect();
+    wide.push(0);
+    // SAFETY: NUL-terminated UTF-16 string passed to ShellExecuteW with "open" verb.
+    let res = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(wide.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (res.0 as isize) <= 32 {
+        return Err(WinBridgeError::OsError(format!(
+            "ShellExecuteW failed with code {}",
+            res.0 as isize
+        )));
+    }
+    Ok(())
+}
+
+/// Registers the `"TaskbarCreated"` window message broadcast whenever `explorer.exe` restarts.
+pub fn taskbar_created_message_id() -> WinBridgeResult<u32> {
+    use windows::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW;
+    // SAFETY: static wide string literal passed to RegisterWindowMessageW.
+    let msg = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+    if msg == 0 {
+        return Err(WinBridgeError::OsError(
+            "RegisterWindowMessageW(TaskbarCreated) returned 0".to_string(),
+        ));
+    }
+    Ok(msg)
+}

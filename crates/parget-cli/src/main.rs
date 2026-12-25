@@ -6,7 +6,7 @@ use clap::{Parser, Subcommand};
 use data_engine::{AudioSpectrumAnalyzer, SensorCollector, eval_expression, generate_demo_samples};
 use ed25519_dalek::SigningKey;
 use module_lockscreen::{LockscreenOverlayContent, render_lockscreen_wallpaper};
-use module_widgets::{SkinLayout, export_pgskin, import_rainmeter_ini};
+use module_widgets::{SkinLayout, export_pgskin, import_rainmeter_ini, import_rainmeter_rmskin};
 use parget_core::{
     APP_NAME, COMMUNITY_REGISTRY_REPO, Capability, DEFAULT_IPC_PORT, IpcCommand, IpcResponse,
     IpcServer, LEAD_DEVELOPER, MSIX_IDENTITY, PACKAGE_ID, PALETTE_HOTKEY, PANIC_HOTKEY,
@@ -418,28 +418,60 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             output,
             name,
         } => {
-            let ini = fs::read_to_string(&input)?;
-            let skin_name = name.unwrap_or_else(|| {
-                input
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("Imported Skin")
-                    .to_string()
-            });
-            let (layout, report) = import_rainmeter_ini(&skin_name, &ini);
-            let id = format!(
-                "imported.{}",
-                skin_name.to_ascii_lowercase().replace(' ', "-")
-            );
-            export_pgskin(&output, &id, "1.0.0", &layout)?;
-            println!(
-                "Imported {} measures & {} meters -> {}",
-                report.measures_parsed,
-                report.meters_converted,
-                output.display()
-            );
-            for w in report.warnings {
-                eprintln!("warning: {w}");
+            let is_rmskin = input
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("rmskin"));
+            if is_rmskin {
+                let imported = import_rainmeter_rmskin(&input)?;
+                let out_dir = if output.extension().is_some() {
+                    output
+                        .parent()
+                        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+                } else {
+                    output.clone()
+                };
+                fs::create_dir_all(&out_dir)?;
+                for (idx, (layout, report)) in imported.iter().enumerate() {
+                    let slug = layout.name.to_ascii_lowercase().replace(' ', "-");
+                    let dest = out_dir.join(format!("{slug}.pgskin"));
+                    let id = format!("imported.{slug}-{idx}");
+                    export_pgskin(&dest, &id, "1.0.0", layout)?;
+                    println!(
+                        "Imported '{}' ({} measures, {} meters) -> {}",
+                        layout.name,
+                        report.measures_parsed,
+                        report.meters_converted,
+                        dest.display()
+                    );
+                }
+                if imported.is_empty() {
+                    println!("No valid Rainmeter skin .ini entries found in archive.");
+                }
+            } else {
+                let ini = fs::read_to_string(&input)?;
+                let skin_name = name.unwrap_or_else(|| {
+                    input
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Imported Skin")
+                        .to_string()
+                });
+                let (layout, report) = import_rainmeter_ini(&skin_name, &ini);
+                let id = format!(
+                    "imported.{}",
+                    skin_name.to_ascii_lowercase().replace(' ', "-")
+                );
+                export_pgskin(&output, &id, "1.0.0", &layout)?;
+                println!(
+                    "Imported {} measures & {} meters -> {}",
+                    report.measures_parsed,
+                    report.meters_converted,
+                    output.display()
+                );
+                for w in report.warnings {
+                    eprintln!("warning: {w}");
+                }
             }
         }
         Commands::Pack { action } => match action {

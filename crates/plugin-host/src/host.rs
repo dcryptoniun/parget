@@ -1,12 +1,14 @@
 //! Unified plugin host coordinating `.pgplug` loading, capability checks, and execution.
 
 use crate::capabilities::CapabilityGrantSet;
-use crate::rhai_runtime::run_rhai_script;
+use crate::rhai_runtime::run_rhai_script_with_state;
 use crate::ui_tree::UiNode;
 use crate::wasm_runtime::run_wasm_module;
 use data_engine::SensorSnapshot;
 use parget_core::PackageManifest;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::sync::Mutex;
 use thiserror::Error;
 
 /// Errors raised while loading or executing sandboxed plugins.
@@ -69,6 +71,7 @@ pub struct PluginOutput {
 #[derive(Debug, Default)]
 pub struct PluginHost {
     plugins: Vec<LoadedPlugin>,
+    kv_states: Mutex<BTreeMap<String, BTreeMap<String, String>>>,
 }
 
 impl PluginHost {
@@ -97,6 +100,17 @@ impl PluginHost {
         sensors: &SensorSnapshot,
         fft_peak: f32,
     ) -> Result<PluginOutput, PluginError> {
+        self.execute_with_action(plugin_id, sensors, fft_peak, None)
+    }
+
+    /// Executes a plugin while optionally dispatching a declarative UI button `action`.
+    pub fn execute_with_action(
+        &self,
+        plugin_id: &str,
+        sensors: &SensorSnapshot,
+        fft_peak: f32,
+        action: Option<&str>,
+    ) -> Result<PluginOutput, PluginError> {
         let plugin = self
             .plugins
             .iter()
@@ -107,7 +121,22 @@ impl PluginHost {
             PluginRuntime::Rhai => {
                 let src =
                     std::str::from_utf8(&plugin.payload).map_err(|_| PluginError::InvalidUtf8)?;
-                let ui = run_rhai_script(src, &plugin.grants, sensors, fft_peak)?;
+                let mut map = self
+                    .kv_states
+                    .lock()
+                    .map(|g| g.get(plugin_id).cloned().unwrap_or_default())
+                    .unwrap_or_default();
+                let ui = run_rhai_script_with_state(
+                    src,
+                    &plugin.grants,
+                    sensors,
+                    fft_peak,
+                    &mut map,
+                    action,
+                )?;
+                if let Ok(mut guard) = self.kv_states.lock() {
+                    guard.insert(plugin_id.to_string(), map);
+                }
                 Ok(PluginOutput {
                     plugin_id: plugin.manifest.id.clone(),
                     ui,
@@ -142,6 +171,15 @@ impl PluginHost {
                 })
             }
         }
+    }
+
+    /// Reads a key from a plugin's sandboxed KV store.
+    #[must_use]
+    pub fn get_plugin_state(&self, plugin_id: &str, key: &str) -> Option<String> {
+        self.kv_states
+            .lock()
+            .ok()
+            .and_then(|g| g.get(plugin_id)?.get(key).cloned())
     }
 }
 
@@ -211,5 +249,41 @@ mod tests {
         });
         let wasm_out = host.execute("test.wasm", &sensors, 0.0).expect("wasm exec");
         assert_eq!(wasm_out.metric, Some(52));
+    }
+
+    #[test]
+    fn rhai_kv_state_and_action_dispatch_persist() {
+        let mut host = PluginHost::new();
+        let sensors = SensorSnapshot::default();
+        let script = r##"
+            if action_name() == "inc" {
+                let cur = state_get("count");
+                if cur == "" {
+                    state_set("count", "1");
+                } else {
+                    state_set("count", cur + "1");
+                }
+            }
+            ui_button("Bump", "inc");
+        "##;
+        host.register(LoadedPlugin {
+            manifest: sample_manifest("test.kv", "plugin.rhai"),
+            runtime: PluginRuntime::Rhai,
+            payload: script.as_bytes().to_vec(),
+            grants: CapabilityGrantSet::default(),
+            enabled: true,
+        });
+        host.execute_with_action("test.kv", &sensors, 0.0, Some("inc"))
+            .expect("first inc");
+        assert_eq!(
+            host.get_plugin_state("test.kv", "count").as_deref(),
+            Some("1")
+        );
+        host.execute_with_action("test.kv", &sensors, 0.0, Some("inc"))
+            .expect("second inc");
+        assert_eq!(
+            host.get_plugin_state("test.kv", "count").as_deref(),
+            Some("11")
+        );
     }
 }

@@ -119,6 +119,24 @@ pub fn lock_workstation() -> WinBridgeResult<()> {
     platform::lock_workstation()
 }
 
+/// Opens a desktop application, Windows URI (`ms-settings:`), or validated `http(s)` URL
+/// via `ShellExecuteW` on Windows (no-op logger on non-Windows hosts).
+pub fn shell_open(target: &str) -> WinBridgeResult<()> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return Err(WinBridgeError::InvalidInput(
+            "shell_open target must be non-empty and free of control characters".to_string(),
+        ));
+    }
+    platform::shell_open(trimmed)
+}
+
+/// Registers the Windows `"TaskbarCreated"` broadcast message used to detect `explorer.exe`
+/// restarts and automatically re-anchor live wallpapers, widgets, and AppBars.
+pub fn taskbar_created_message_id() -> WinBridgeResult<u32> {
+    platform::taskbar_created_message_id()
+}
+
 /// Updates the native Windows lockscreen wallpaper image via WinRT
 /// (`UserProfilePersonalizationSettings::TrySetLockScreenImageAsync`).
 ///

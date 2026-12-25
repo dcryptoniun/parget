@@ -55,6 +55,12 @@ pub struct DockController {
     pub active_material: SurfaceMaterial,
     /// Reserved AppBar rectangle, if active.
     pub reserved_rect: Option<Rect>,
+    /// Auto-hide dock behind screen edge when not hovered or when a fullscreen window is active.
+    pub auto_hide: bool,
+    /// True when the cursor is near the dock's trigger edge.
+    pub edge_hovered: bool,
+    /// Smooth spring reveal factor (`0.0` hidden, `1.0` fully visible).
+    pub reveal: Spring,
 }
 
 impl std::fmt::Debug for DockController {
@@ -63,6 +69,8 @@ impl std::fmt::Debug for DockController {
             .field("item_count", &self.items.len())
             .field("active_material", &self.active_material)
             .field("hiding_stock_taskbar", &self.guard.is_some())
+            .field("auto_hide", &self.auto_hide)
+            .field("reveal", &self.reveal.value)
             .finish()
     }
 }
@@ -98,6 +106,9 @@ impl Default for DockController {
             guard: None,
             active_material: SurfaceMaterial::Acrylic,
             reserved_rect: None,
+            auto_hide: false,
+            edge_hovered: false,
+            reveal: Spring::new(1.0, cfg),
         }
     }
 }
@@ -140,9 +151,16 @@ impl DockController {
         }
     }
 
-    /// Advances all magnification springs. Returns `true` if still animating.
+    /// Sets whether cursor is hovering the screen edge for auto-hide reveal.
+    pub fn set_edge_hovered(&mut self, hovered: bool, fullscreen_active: bool) {
+        self.edge_hovered = hovered;
+        let should_show = !self.auto_hide || hovered || !fullscreen_active;
+        self.reveal.set_target(if should_show { 1.0 } else { 0.0 });
+    }
+
+    /// Advances all magnification and reveal springs. Returns `true` if still animating.
     pub fn tick(&mut self, dt_secs: f32, reduce_motion: bool) -> bool {
-        let mut active = false;
+        let mut active = self.reveal.tick(dt_secs, reduce_motion);
         for entry in &mut self.items {
             active |= entry.scale.tick(dt_secs, reduce_motion);
         }
@@ -352,5 +370,21 @@ mod tests {
             .apply_translucent_taskbar(&DockConfig::default(), &TaskbarContext::default())
             .expect("accent");
         assert_eq!(app.state, win_bridge::TaskbarAccentState::Clear);
+    }
+
+    #[test]
+    fn dock_auto_hide_reveals_on_edge_hover() {
+        let mut dock = DockController::default();
+        dock.auto_hide = true;
+        dock.set_edge_hovered(false, true);
+        for _ in 0..60 {
+            dock.tick(0.05, false);
+        }
+        assert!(dock.reveal.value < 0.05);
+        dock.set_edge_hovered(true, true);
+        for _ in 0..60 {
+            dock.tick(0.05, false);
+        }
+        assert!(dock.reveal.value > 0.95);
     }
 }

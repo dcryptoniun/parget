@@ -155,6 +155,10 @@ pub struct IslandController {
     pub pomodoro: PomodoroTimer,
     /// Quick scratchpad note text.
     pub quick_note: String,
+    /// Multi-note scratchpad entries.
+    pub notes: Vec<String>,
+    /// Pinned clipboard entries that survive `clear_clipboard`.
+    pub pinned_clipboard: Vec<String>,
     /// True when hovered by pointer.
     pub hovered: bool,
 }
@@ -176,6 +180,8 @@ impl Default for IslandController {
             file_shelf: Vec::new(),
             pomodoro: PomodoroTimer::default(),
             quick_note: String::new(),
+            notes: vec!["Check release checksums".to_string()],
+            pinned_clipboard: Vec::new(),
             hovered: false,
         }
     }
@@ -227,6 +233,50 @@ impl IslandController {
         self.clipboard_history.push_front(text);
     }
 
+    /// Toggles pin status on a clipboard entry so it survives history clears.
+    pub fn toggle_pin_clipboard(&mut self, entry: &str) {
+        if let Some(pos) = self.pinned_clipboard.iter().position(|p| p == entry) {
+            self.pinned_clipboard.remove(pos);
+        } else {
+            self.pinned_clipboard.push(entry.to_string());
+        }
+    }
+
+    /// Searches pinned and recent clipboard entries (case-insensitive).
+    #[must_use]
+    pub fn search_clipboard(&self, query: &str) -> Vec<&str> {
+        let q = query.trim().to_ascii_lowercase();
+        let mut out: Vec<&str> = Vec::new();
+        for p in &self.pinned_clipboard {
+            if q.is_empty() || p.to_ascii_lowercase().contains(&q) {
+                out.push(p.as_str());
+            }
+        }
+        for c in &self.clipboard_history {
+            if !self.pinned_clipboard.contains(c)
+                && (q.is_empty() || c.to_ascii_lowercase().contains(&q))
+            {
+                out.push(c.as_str());
+            }
+        }
+        out
+    }
+
+    /// Appends a new note to the Island multi-note list.
+    pub fn add_note(&mut self, note: impl Into<String>) {
+        let n = note.into().trim().to_string();
+        if !n.is_empty() {
+            self.notes.push(n);
+        }
+    }
+
+    /// Removes a note by index.
+    pub fn remove_note(&mut self, idx: usize) {
+        if idx < self.notes.len() {
+            self.notes.remove(idx);
+        }
+    }
+
     /// Drops a file path onto the Island File Shelf.
     pub fn add_to_shelf(&mut self, path: impl Into<String>) {
         let p = path.into();
@@ -255,9 +305,10 @@ impl IslandController {
         self.notifications.clear();
     }
 
-    /// Clears clipboard history.
+    /// Clears unpinned clipboard history (pinned items are preserved).
     pub fn clear_clipboard(&mut self) {
-        self.clipboard_history.clear();
+        let pinned = &self.pinned_clipboard;
+        self.clipboard_history.retain(|x| pinned.contains(x));
     }
 
     /// Advances springs, HUD expiry, OLED auto-hide, and Pomodoro timer.
@@ -356,5 +407,22 @@ mod tests {
         p.tick(2.0);
         assert!(!p.is_focus_phase);
         assert_eq!(p.completed_rounds, 1);
+    }
+
+    #[test]
+    fn island_notes_and_clipboard_pin_search() {
+        let mut island = IslandController::default();
+        island.record_clipboard("alpha token");
+        island.record_clipboard("beta URL");
+        island.toggle_pin_clipboard("alpha token");
+        island.clear_clipboard();
+        assert_eq!(island.search_clipboard(""), vec!["alpha token"]);
+        assert!(island.search_clipboard("BETA").is_empty());
+
+        let base = island.notes.len();
+        island.add_note("Ship Parget v0.2.0");
+        assert_eq!(island.notes.len(), base + 1);
+        island.remove_note(base);
+        assert_eq!(island.notes.len(), base);
     }
 }
