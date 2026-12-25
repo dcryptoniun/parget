@@ -312,6 +312,125 @@ pub fn compute_monitor_layout(
     }
 }
 
+/// Per-monitor wallpaper assignment and smart-pause state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MonitorWallpaperState {
+    /// Display identifier (e.g., `\\.\DISPLAY1` or `DISPLAY1`).
+    pub monitor_id: String,
+    /// Assigned shader preset ID or bundle source identifier.
+    pub shader_id: String,
+    /// Manual user pause override.
+    pub manual_paused: bool,
+    /// Last evaluated automatic pause decision.
+    pub auto_decision: PauseDecision,
+    /// UV crop rectangle `(u, v, width, height)` in normalized space.
+    pub uv_rect: (f32, f32, f32, f32),
+}
+
+impl MonitorWallpaperState {
+    /// True if rendering should be paused due to either manual override or smart-pause rules.
+    #[must_use]
+    pub const fn is_paused(&self) -> bool {
+        self.manual_paused || self.auto_decision.should_pause
+    }
+}
+
+/// Manages independent wallpaper assignments and smart-pause decisions across multiple monitors.
+#[derive(Debug, Clone, Default)]
+pub struct PerMonitorWallpaperManager {
+    monitors: Vec<MonitorWallpaperState>,
+    mode: MultiMonitorMode,
+}
+
+impl PerMonitorWallpaperManager {
+    /// Initializes monitor assignments from detected [`win_bridge::MonitorInfo`] descriptors.
+    #[must_use]
+    pub fn from_monitors(
+        monitors: &[win_bridge::MonitorInfo],
+        default_shader_id: &str,
+        mode: MultiMonitorMode,
+    ) -> Self {
+        let rects: Vec<Rect> = monitors.iter().map(|m| m.bounds).collect();
+        let uvs = compute_monitor_layout(mode, &rects);
+        let entries = monitors
+            .iter()
+            .zip(uvs)
+            .map(|(m, uv)| MonitorWallpaperState {
+                monitor_id: m.id.clone(),
+                shader_id: default_shader_id.to_string(),
+                manual_paused: false,
+                auto_decision: PauseDecision {
+                    should_pause: false,
+                    reason: "Active".to_string(),
+                },
+                uv_rect: uv,
+            })
+            .collect();
+        Self {
+            monitors: entries,
+            mode,
+        }
+    }
+
+    /// Assigns a shader preset ID to a specific monitor (`None` updates all monitors).
+    pub fn set_shader(&mut self, monitor_id: Option<&str>, shader_id: &str) {
+        for entry in &mut self.monitors {
+            if monitor_id.is_none() || monitor_id == Some(entry.monitor_id.as_str()) {
+                entry.shader_id = shader_id.to_string();
+            }
+        }
+    }
+
+    /// Updates manual pause override for one or all monitors.
+    pub fn set_manual_pause(&mut self, monitor_id: Option<&str>, paused: bool) {
+        for entry in &mut self.monitors {
+            if monitor_id.is_none() || monitor_id == Some(entry.monitor_id.as_str()) {
+                entry.manual_paused = paused;
+            }
+        }
+    }
+
+    /// Recomputes UV layouts for a new [`MultiMonitorMode`].
+    pub fn set_mode(&mut self, mode: MultiMonitorMode, rects: &[Rect]) {
+        self.mode = mode;
+        let uvs = compute_monitor_layout(mode, rects);
+        for (entry, uv) in self.monitors.iter_mut().zip(uvs) {
+            entry.uv_rect = uv;
+        }
+    }
+
+    /// Re-evaluates smart-pause rules independently for every monitor.
+    pub fn evaluate_all(
+        &mut self,
+        rules: &SmartPauseRules,
+        foreground: Option<&ForegroundAppInfo>,
+        power: Option<&PowerStatus>,
+        gpu_usage_percent: Option<u8>,
+    ) {
+        for entry in &mut self.monitors {
+            entry.auto_decision = evaluate_smart_pause(
+                rules,
+                foreground,
+                power,
+                gpu_usage_percent,
+                Some(entry.monitor_id.as_str()),
+            );
+        }
+    }
+
+    /// Returns current monitor wallpaper states.
+    #[must_use]
+    pub fn states(&self) -> &[MonitorWallpaperState] {
+        &self.monitors
+    }
+
+    /// Returns active multi-monitor mode.
+    #[must_use]
+    pub const fn mode(&self) -> MultiMonitorMode {
+        self.mode
+    }
+}
+
 /// Smooth spring controller for 2.5D mouse-reactive depth parallax offsets.
 #[derive(Debug, Clone)]
 pub struct ParallaxOffset {
@@ -447,5 +566,68 @@ mod tests {
         let u = ShaderUniforms::new(320.0, 180.0, 0.5, 0.5, 1.2, None);
         render_aurora_frame_cpu(&path, 320, 180, u).expect("render");
         assert!(path.exists());
+    }
+
+    #[test]
+    fn per_monitor_manager_tracks_independent_shaders_and_pause() {
+        let monitors = [
+            win_bridge::MonitorInfo {
+                id: "DISPLAY1".to_string(),
+                name: "Primary".to_string(),
+                primary: true,
+                bounds: Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1920,
+                    height: 1080,
+                },
+                work_area: Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1920,
+                    height: 1032,
+                },
+                dpi_scale_percent: 100,
+            },
+            win_bridge::MonitorInfo {
+                id: "DISPLAY2".to_string(),
+                name: "Secondary".to_string(),
+                primary: false,
+                bounds: Rect {
+                    x: 1920,
+                    y: 0,
+                    width: 1920,
+                    height: 1080,
+                },
+                work_area: Rect {
+                    x: 1920,
+                    y: 0,
+                    width: 1920,
+                    height: 1032,
+                },
+                dpi_scale_percent: 100,
+            },
+        ];
+        let mut mgr = PerMonitorWallpaperManager::from_monitors(
+            &monitors,
+            "aurora-mesh",
+            MultiMonitorMode::Independent,
+        );
+        mgr.set_shader(Some("DISPLAY2"), "basalt-waves");
+        assert_eq!(mgr.states()[0].shader_id, "aurora-mesh");
+        assert_eq!(mgr.states()[1].shader_id, "basalt-waves");
+
+        let fg = ForegroundAppInfo {
+            title: "Game".to_string(),
+            process_name: "game.exe".to_string(),
+            bounds: monitors[0].bounds,
+            is_maximized: true,
+            is_fullscreen: true,
+            is_start_menu: false,
+            monitor_id: Some("DISPLAY1".to_string()),
+        };
+        mgr.evaluate_all(&SmartPauseRules::default(), Some(&fg), None, Some(15));
+        assert!(mgr.states()[0].is_paused());
+        assert!(!mgr.states()[1].is_paused());
     }
 }
