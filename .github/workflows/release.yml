@@ -89,6 +89,7 @@ jobs:
             -d BinDir="target/${{ matrix.target }}/release" `
             -d RepoRoot="$PWD" `
             -out "dist/Parget-Setup-${{ matrix.arch }}.msi"
+          Remove-Item -Force -ErrorAction SilentlyContinue "dist/Parget-Setup-${{ matrix.arch }}.wixpdb"
       - name: Build unsigned EXE setup installer (Inno Setup 6)
         shell: pwsh
         run: |
