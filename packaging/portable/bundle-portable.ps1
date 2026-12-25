@@ -18,4 +18,5 @@ Copy-Item "README.md" "$Staging/README.md"
 
 New-Item -ItemType Directory -Force -Path (Split-Path $OutZip) | Out-Null
 Compress-Archive -Path "$Staging/*" -DestinationPath $OutZip -Force
+Remove-Item -Recurse -Force $Staging
 Write-Host "Created portable bundle: $OutZip"
