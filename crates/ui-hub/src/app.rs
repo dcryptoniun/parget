@@ -11,21 +11,27 @@ use module_island::{IslandController, IslandModule, IslandNotification, IslandSt
 use module_lockscreen::{LockscreenOverlayContent, render_lockscreen_wallpaper};
 use module_widgets::{
     MeterKind, SkinLayout, WidgetInstance, WidgetPreset, WidgetStudio, detect_alignment_guides,
-    snap_to_grid,
+    import_rainmeter_ini, import_rainmeter_rmskin, snap_to_grid,
 };
 use parget_core::{
-    APP_NAME, Capability, DockMode, IslandMode, LEAD_DEVELOPER, Localizer, MSIX_IDENTITY,
-    MultiMonitorMode, PACKAGE_ID, PALETTE_HOTKEY, PackageKind, PackageManifest, PaletteAction,
-    PaletteEngine, PargetConfig, RegistryIndex, RegistryQuery, STUDIO_NAME, SurfaceMaterial,
-    ThemeConfig, UiMode, UpdateChannel, ValidationReport, extract_package, validate_package,
+    APP_NAME, Capability, DEFAULT_IPC_PORT, DockMode, IpcCommand, IpcResponse, IpcServer,
+    IslandMode, LEAD_DEVELOPER, Localizer, MSIX_IDENTITY, MultiMonitorMode, PACKAGE_ID,
+    PALETTE_HOTKEY, PackageKind, PackageManifest, PaletteAction, PaletteEngine, PargetConfig,
+    RegistryIndex, RegistryQuery, STUDIO_NAME, SuiteBundle, SurfaceMaterial, ThemeConfig, UiMode,
+    UpdateChannel, ValidationReport, default_ipc_state_path, export_suite_pack, extract_package,
+    validate_package,
 };
 use plugin_host::{
     CapabilityGrantSet, LoadedPlugin, PluginHost, PluginOutput, PluginRuntime, UiNode,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
-use worker_wallpaper::{BUILTIN_SHADERS, RendererBackend};
+use worker_wallpaper::{
+    BUILTIN_SHADERS, DEFAULT_AURORA_WGSL, PerMonitorWallpaperManager, RendererBackend,
+    ShaderUniforms, render_shader_cpu_image,
+};
 
 /// Sidebar navigation tabs in Parget Control Hub.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +121,17 @@ pub struct PargetHubApp {
     sim_mouse_y: f32,
     sim_cursor_dock_idx: Option<f32>,
     lockscreen_note: String,
+    // Batch 10: live IPC, multi-monitor manager, shader texture & interactive inputs
+    _ipc_server: Option<IpcServer>,
+    ipc_rx: Receiver<IpcCommand>,
+    monitor_wallpapers: PerMonitorWallpaperManager,
+    shader_preview_tex: Option<egui::TextureHandle>,
+    last_shader_preview: Instant,
+    rainmeter_import_path: String,
+    island_note_draft: String,
+    island_clip_search: String,
+    new_dock_label: String,
+    new_dock_cmd: String,
 }
 
 impl PargetHubApp {
@@ -158,6 +175,65 @@ impl PargetHubApp {
 
         let installer_report = install_file.as_deref().map(validate_package);
         let now = Instant::now();
+
+        let (ipc_tx, ipc_rx) = mpsc::channel::<IpcCommand>();
+        let state_path = default_ipc_state_path();
+        let make_handler = {
+            let tx = ipc_tx.clone();
+            move |cmd: IpcCommand| match cmd {
+                IpcCommand::Ping => IpcResponse::Ok {
+                    message: "pong".to_string(),
+                    data: Some(serde_json::json!({
+                        "host": "parget-hub",
+                        "package_id": PACKAGE_ID,
+                    })),
+                },
+                IpcCommand::Diagnostics => IpcResponse::Ok {
+                    message: "ok".to_string(),
+                    data: Some(serde_json::json!({
+                        "host": "parget-hub",
+                        "package_id": PACKAGE_ID,
+                    })),
+                },
+                other => {
+                    let msg = format!("queued {other:?}");
+                    let _ = tx.send(other);
+                    IpcResponse::Ok {
+                        message: msg,
+                        data: None,
+                    }
+                }
+            }
+        };
+        let ipc_server = IpcServer::start(DEFAULT_IPC_PORT, state_path.clone(), make_handler)
+            .or_else(|_| {
+                let tx = ipc_tx;
+                IpcServer::start(0, state_path, move |cmd| match cmd {
+                    IpcCommand::Ping => IpcResponse::Ok {
+                        message: "pong".to_string(),
+                        data: Some(serde_json::json!({
+                            "host": "parget-hub",
+                            "package_id": PACKAGE_ID,
+                        })),
+                    },
+                    other => {
+                        let msg = format!("queued {other:?}");
+                        let _ = tx.send(other);
+                        IpcResponse::Ok {
+                            message: msg,
+                            data: None,
+                        }
+                    }
+                })
+            })
+            .ok();
+
+        let detected_monitors = win_bridge::enumerate_monitors().unwrap_or_default();
+        let monitor_wallpapers = PerMonitorWallpaperManager::from_monitors(
+            &detected_monitors,
+            "aurora-mesh",
+            config.wallpaper.monitor_mode,
+        );
 
         Self {
             config,
@@ -209,6 +285,16 @@ impl PargetHubApp {
             sim_mouse_y: 0.4,
             sim_cursor_dock_idx: None,
             lockscreen_note: String::new(),
+            _ipc_server: ipc_server,
+            ipc_rx,
+            monitor_wallpapers,
+            shader_preview_tex: None,
+            last_shader_preview: now - Duration::from_secs(1),
+            rainmeter_import_path: String::new(),
+            island_note_draft: String::new(),
+            island_clip_search: String::new(),
+            new_dock_label: String::new(),
+            new_dock_cmd: String::new(),
         }
     }
 
@@ -273,6 +359,48 @@ impl PargetHubApp {
                 Some("Stock Windows taskbar restored via panic hotkey.".to_string());
         }
 
+        // Drain live IPC commands from `parget` CLI.
+        while let Ok(cmd) = self.ipc_rx.try_recv() {
+            match cmd {
+                IpcCommand::WallpaperSet { path, monitor } => {
+                    let target = monitor.map(|m| format!("DISPLAY{m}"));
+                    self.monitor_wallpapers.set_shader(target.as_deref(), &path);
+                    self.active_shader_preset = path.clone();
+                    self.config.wallpaper.active_wallpaper = Some(path.clone());
+                    self.config.wallpaper.enabled = true;
+                    self.status_toast = Some(format!("IPC: wallpaper set to {path}"));
+                }
+                IpcCommand::WallpaperPause => {
+                    self.config.wallpaper.enabled = false;
+                    self.monitor_wallpapers.set_manual_pause(None, true);
+                    self.status_toast = Some("IPC: wallpaper paused.".to_string());
+                }
+                IpcCommand::WallpaperResume => {
+                    self.config.wallpaper.enabled = true;
+                    self.monitor_wallpapers.set_manual_pause(None, false);
+                    self.status_toast = Some("IPC: wallpaper resumed.".to_string());
+                }
+                IpcCommand::ProfileLoad { id } => {
+                    if self.config.apply_profile(&id).is_ok() {
+                        apply_theme(
+                            ctx,
+                            &self.config.theme,
+                            self.config.accessibility.high_contrast,
+                        );
+                        self.status_toast = Some(format!("IPC: activated profile '{id}'"));
+                    }
+                }
+                IpcCommand::PaletteToggle => {
+                    self.palette_open = !self.palette_open;
+                }
+                IpcCommand::PanicRestoreTaskbar => {
+                    let _ = self.dock.panic_restore();
+                    self.status_toast = Some("IPC: stock Windows taskbar restored.".to_string());
+                }
+                _ => {}
+            }
+        }
+
         if state == anim_engine::RenderState::Active {
             ctx.request_repaint();
         } else {
@@ -295,59 +423,61 @@ impl PargetHubApp {
     }
 
     fn render_sidebar(&mut self, ui: &mut egui::Ui) {
+        let panel = if self.config.accessibility.rtl {
+            egui::Panel::right("parget_nav")
+        } else {
+            egui::Panel::left("parget_nav")
+        };
         let accent = self.accent();
-        egui::Panel::left("parget_nav")
-            .resizable(false)
-            .default_size(210.0)
-            .show(ui, |ui| {
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("◈").size(22.0).color(accent));
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(APP_NAME).size(19.0).strong());
-                        ui.label(
-                            RichText::new(MSIX_IDENTITY)
-                                .size(10.5)
-                                .color(Color32::from_rgb(148, 163, 184)),
-                        );
-                    });
-                });
-                ui.add_space(10.0);
-                ui.separator();
-                ui.add_space(6.0);
-
-                ScrollArea::vertical().show(ui, |ui| {
-                    for tab in NavTab::ALL {
-                        let selected = self.tab == tab;
-                        let label = self.localizer.t(tab.locale_key());
-                        let text = if selected {
-                            RichText::new(label).color(Color32::WHITE).strong()
-                        } else {
-                            RichText::new(label).color(Color32::from_rgb(186, 198, 214))
-                        };
-                        if ui.selectable_label(selected, text).clicked() {
-                            self.tab = tab;
-                        }
-                    }
-                });
-
-                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-                    ui.add_space(6.0);
-                    if ui
-                        .button(self.localizer.t("action-restore-taskbar"))
-                        .clicked()
-                    {
-                        let _ = self.dock.panic_restore();
-                        self.status_toast = Some("Stock taskbar restored.".to_string());
-                    }
+        panel.resizable(false).default_size(210.0).show(ui, |ui| {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("◈").size(22.0).color(accent));
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(APP_NAME).size(19.0).strong());
                     ui.label(
-                        RichText::new(self.localizer.t("status-panic-hint"))
+                        RichText::new(MSIX_IDENTITY)
                             .size(10.5)
                             .color(Color32::from_rgb(148, 163, 184)),
                     );
-                    ui.separator();
                 });
             });
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(6.0);
+
+            ScrollArea::vertical().show(ui, |ui| {
+                for tab in NavTab::ALL {
+                    let selected = self.tab == tab;
+                    let label = self.localizer.t(tab.locale_key());
+                    let text = if selected {
+                        RichText::new(label).color(Color32::WHITE).strong()
+                    } else {
+                        RichText::new(label).color(Color32::from_rgb(186, 198, 214))
+                    };
+                    if ui.selectable_label(selected, text).clicked() {
+                        self.tab = tab;
+                    }
+                }
+            });
+
+            ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+                ui.add_space(6.0);
+                if ui
+                    .button(self.localizer.t("action-restore-taskbar"))
+                    .clicked()
+                {
+                    let _ = self.dock.panic_restore();
+                    self.status_toast = Some("Stock taskbar restored.".to_string());
+                }
+                ui.label(
+                    RichText::new(self.localizer.t("status-panic-hint"))
+                        .size(10.5)
+                        .color(Color32::from_rgb(148, 163, 184)),
+                );
+                ui.separator();
+            });
+        });
     }
 
     fn render_top_bar(&mut self, ui: &mut egui::Ui) {
@@ -489,6 +619,15 @@ impl PargetHubApp {
                 if ui.button("Volume HUD").clicked() {
                     self.island.show_hud("Volume", 0.72, false);
                 }
+                if ui.button("Brightness").clicked() {
+                    self.island.show_hud("Brightness", 0.85, false);
+                }
+                if ui.button("Mic").clicked() {
+                    self.island.show_hud("Microphone", 0.0, true);
+                }
+                if ui.button("Bluetooth").clicked() {
+                    self.island.show_hud("Bluetooth", 0.90, false);
+                }
             });
             ui.add_space(8.0);
             let w = self.island.size.x.value;
@@ -511,7 +650,12 @@ impl PargetHubApp {
                 IslandState::CompactPill => "♫ Midnight Shader  ·  01:24",
                 IslandState::ExpandedCard => {
                     if let Some(ref hud) = self.island.hud {
-                        &format!("{}  {:.0}%", hud.label, hud.value * 100.0)
+                        &format!(
+                            "{}  {}{:.0}%",
+                            hud.label,
+                            if hud.muted { "MUTED · " } else { "" },
+                            hud.value * 100.0
+                        )
                     } else {
                         "♫ Midnight Shader — GerStudio  |  Pomodoro ready"
                     }
@@ -575,7 +719,7 @@ impl PargetHubApp {
             });
 
             card_frame(ui, |ui| {
-                ui.heading("Pomodoro & Quick Notes");
+                ui.heading("Pomodoro, Notes & Clipboard");
                 ui.label(format!(
                     "{} ({})",
                     self.island.pomodoro.formatted_remaining(),
@@ -602,19 +746,67 @@ impl PargetHubApp {
                     }
                 });
                 ui.separator();
-                ui.label("Quick Note:");
-                ui.text_edit_multiline(&mut self.island.quick_note);
+                ui.label("Multi-Notes:");
+                ui.horizontal(|ui| {
+                    ui.text_edit_singleline(&mut self.island_note_draft);
+                    if ui.button("Add Note").clicked() {
+                        let txt = self.island_note_draft.clone();
+                        self.island.add_note(txt);
+                        self.island_note_draft.clear();
+                    }
+                });
+                let mut remove_note_idx = None;
+                for (i, n) in self.island.notes.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("• {n}"));
+                        if ui.small_button("×").clicked() {
+                            remove_note_idx = Some(i);
+                        }
+                    });
+                }
+                if let Some(idx) = remove_note_idx {
+                    self.island.remove_note(idx);
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("Clipboard:");
+                    ui.text_edit_singleline(&mut self.island_clip_search);
+                });
+                let mut toggle_pin: Option<String> = None;
+                let hits: Vec<String> = self
+                    .island
+                    .search_clipboard(&self.island_clip_search)
+                    .into_iter()
+                    .take(4)
+                    .map(str::to_string)
+                    .collect();
+                for entry in hits {
+                    let is_pinned = self.island.pinned_clipboard.contains(&entry);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .small_button(if is_pinned { "Unpin" } else { "Pin" })
+                            .clicked()
+                        {
+                            toggle_pin = Some(entry.clone());
+                        }
+                        ui.label(entry);
+                    });
+                }
+                if let Some(e) = toggle_pin {
+                    self.island.toggle_pin_clipboard(&e);
+                }
                 ui.label(format!(
-                    "Notifications: {}  |  Clipboard: {}  |  Shelf: {}",
+                    "Notifications: {}  |  Clipboard: {} ({} pinned)  |  Shelf: {}",
                     self.island.notifications.len(),
                     self.island.clipboard_history.len(),
+                    self.island.pinned_clipboard.len(),
                     self.island.file_shelf.len()
                 ));
                 ui.horizontal(|ui| {
                     if ui.button("Clear Notifs").clicked() {
                         self.island.clear_notifications();
                     }
-                    if ui.button("Clear Clipboard").clicked() {
+                    if ui.button("Clear Unpinned").clicked() {
                         self.island.clear_clipboard();
                     }
                     if ui.button("Clear Shelf").clicked() {
@@ -703,6 +895,7 @@ impl PargetHubApp {
                 &mut self.config.dock.show_twm_workspaces,
                 "Show GlazeWM / Komorebi workspaces",
             );
+            ui.checkbox(&mut self.dock.auto_hide, "Auto-hide behind screen edge");
             let mut hide = self.config.dock.hide_stock_taskbar;
             if ui
                 .checkbox(&mut hide, "Hide stock Windows taskbar (RAII TaskbarGuard)")
@@ -728,6 +921,64 @@ impl PargetHubApp {
                     Err(e) => self.status_toast = Some(format!("Accent error: {e}")),
                 }
             }
+            ui.separator();
+            ui.label("Pinned Dock Items:");
+            let mut move_left: Option<String> = None;
+            let mut move_right: Option<String> = None;
+            let mut unpin: Option<String> = None;
+            for entry in &self.dock.items {
+                ui.horizontal(|ui| {
+                    ui.label(format!("{} ({})", entry.item.label, entry.item.command));
+                    if ui.small_button("◀").clicked() {
+                        move_left = Some(entry.item.id.clone());
+                    }
+                    if ui.small_button("▶").clicked() {
+                        move_right = Some(entry.item.id.clone());
+                    }
+                    if ui.small_button("Unpin").clicked() {
+                        unpin = Some(entry.item.id.clone());
+                    }
+                });
+            }
+            if let Some(id) = move_left {
+                self.dock.reorder_item(&id, false);
+            }
+            if let Some(id) = move_right {
+                self.dock.reorder_item(&id, true);
+            }
+            if let Some(id) = unpin {
+                self.dock.unpin_item(&id);
+            }
+            ui.horizontal(|ui| {
+                ui.label("Pin:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.new_dock_label)
+                        .hint_text("Label")
+                        .desired_width(100.0),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.new_dock_cmd)
+                        .hint_text("app.exe / https://")
+                        .desired_width(140.0),
+                );
+                if ui.button("Add").clicked()
+                    && !self.new_dock_label.trim().is_empty()
+                    && !self.new_dock_cmd.trim().is_empty()
+                {
+                    let label = self.new_dock_label.trim().to_string();
+                    let cmd = self.new_dock_cmd.trim().to_string();
+                    self.dock.pin_item(module_dock::DockItem {
+                        id: label.to_ascii_lowercase().replace(' ', "-"),
+                        label,
+                        command: cmd,
+                        color_hex: self.config.theme.accent_hex.clone(),
+                        running: false,
+                        pinned: true,
+                    });
+                    self.new_dock_label.clear();
+                    self.new_dock_cmd.clear();
+                }
+            });
             ui.separator();
             ui.label(format!(
                 "Top Bar Slots  L: [{}]  C: [{}]  R: [{}]",
@@ -909,10 +1160,100 @@ impl PargetHubApp {
         if let Some(id) = clicked_id {
             self.selected_widget_id = Some(id);
         }
+
+        ui.add_space(10.0);
+        ui.horizontal_top(|ui| {
+            card_frame(ui, |ui| {
+                ui.heading("Selected Widget Inspector");
+                if let Some(sel_id) = self.selected_widget_id.clone()
+                    && let Some(w) = self
+                        .studio
+                        .layout
+                        .widgets
+                        .iter_mut()
+                        .find(|w| w.id == sel_id)
+                {
+                    ui.horizontal(|ui| {
+                        ui.label("Title:");
+                        ui.text_edit_singleline(&mut w.title);
+                    });
+                    egui::ComboBox::from_label("Material")
+                        .selected_text(format!("{:?}", w.material))
+                        .show_ui(ui, |ui| {
+                            for m in [
+                                SurfaceMaterial::Transparent,
+                                SurfaceMaterial::Blur,
+                                SurfaceMaterial::Acrylic,
+                                SurfaceMaterial::Mica,
+                                SurfaceMaterial::Solid,
+                            ] {
+                                ui.selectable_value(&mut w.material, m, format!("{m:?}"));
+                            }
+                        });
+                    ui.add(egui::Slider::new(&mut w.opacity, 0.2..=1.0).text("Opacity"));
+                    ui.add(egui::Slider::new(&mut w.width, 120.0..=560.0).text("Width"));
+                    ui.add(egui::Slider::new(&mut w.height, 64.0..=360.0).text("Height"));
+                    ui.checkbox(&mut w.visible, "Visible");
+                } else {
+                    ui.label("Click any widget on the canvas above to edit properties.");
+                }
+            });
+
+            card_frame(ui, |ui| {
+                ui.heading("Import Rainmeter (.ini / .rmskin)");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.rainmeter_import_path)
+                        .hint_text("C:\\Skins\\MySkin.ini or .rmskin")
+                        .desired_width(260.0),
+                );
+                if ui.button("Import Into Studio").clicked() {
+                    let path = PathBuf::from(self.rainmeter_import_path.trim());
+                    let is_rmskin = path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("rmskin"));
+                    if is_rmskin {
+                        match import_rainmeter_rmskin(&path) {
+                            Ok(items) => {
+                                let count = items.len();
+                                for (layout, _) in items {
+                                    for w in layout.widgets {
+                                        self.studio.layout.widgets.push(w);
+                                    }
+                                }
+                                self.status_toast =
+                                    Some(format!("Imported {count} Rainmeter skins from .rmskin"));
+                            }
+                            Err(e) => self.status_toast = Some(format!("Import error: {e}")),
+                        }
+                    } else {
+                        match std::fs::read_to_string(&path) {
+                            Ok(ini) => {
+                                let name = path
+                                    .file_stem()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("Imported");
+                                let (layout, report) = import_rainmeter_ini(name, &ini);
+                                for w in layout.widgets {
+                                    self.selected_widget_id = Some(w.id.clone());
+                                    self.studio.layout.widgets.push(w);
+                                }
+                                self.status_toast = Some(format!(
+                                    "Imported {} measures & {} meters",
+                                    report.measures_parsed, report.meters_converted
+                                ));
+                            }
+                            Err(e) => self.status_toast = Some(format!("Read error: {e}")),
+                        }
+                    }
+                }
+            });
+        });
     }
 
     fn view_wallpapers(&mut self, ui: &mut egui::Ui) {
         let accent = self.accent();
+        let mut force_refresh = false;
         card_frame(ui, |ui| {
             ui.heading("Built-in WGSL Shader Library (5 Presets)");
             ui.horizontal_wrapped(|ui| {
@@ -923,39 +1264,53 @@ impl PargetHubApp {
                     {
                         self.active_shader_preset = s.id.to_string();
                         self.config.wallpaper.active_wallpaper = Some(format!("core.{}", s.id));
+                        self.monitor_wallpapers.set_shader(None, s.id);
+                        force_refresh = true;
                     }
                 }
             });
-            let (rect, resp) =
-                ui.allocate_exact_size(Vec2::new(560.0, 200.0), egui::Sense::hover());
+            let preview_size = Vec2::new(560.0, 200.0);
+            let (rect, resp) = ui.allocate_exact_size(preview_size, egui::Sense::hover());
             if let Some(pos) = resp.hover_pos() {
                 self.sim_mouse_x = ((pos.x - rect.min.x) / rect.width()).clamp(0.0, 1.0);
                 self.sim_mouse_y = ((pos.y - rect.min.y) / rect.height()).clamp(0.0, 1.0);
             }
-            let t = self.start_time.elapsed().as_secs_f32();
-            let strips = 56;
-            let sw = rect.width() / strips as f32;
-            for i in 0..strips {
-                let u = i as f32 / strips as f32;
-                let wave = (u * std::f32::consts::TAU + t * 0.8 + self.sim_mouse_x * 2.0).sin()
-                    * 0.25
-                    + 0.5;
-                let col_rect = egui::Rect::from_min_size(
-                    Pos2::new(rect.min.x + i as f32 * sw, rect.min.y),
-                    Vec2::new(sw + 1.0, rect.height()),
+            let now = Instant::now();
+            if force_refresh
+                || self.shader_preview_tex.is_none()
+                || now.duration_since(self.last_shader_preview) >= Duration::from_millis(120)
+            {
+                self.last_shader_preview = now;
+                let t = self.start_time.elapsed().as_secs_f32();
+                let u = ShaderUniforms::new(
+                    192.0,
+                    108.0,
+                    self.sim_mouse_x,
+                    self.sim_mouse_y,
+                    t,
+                    self.measures.spectrum.as_ref(),
                 );
-                let g = (100.0 + wave * 90.0) as u8;
-                let b = (160.0 + wave * 88.0) as u8;
-                ui.painter().rect_filled(
-                    col_rect,
-                    CornerRadius::ZERO,
-                    Color32::from_rgb(16, g / 3 + 12, b / 2 + 24),
+                let img = render_shader_cpu_image(&self.active_shader_preset, 192, 108, u);
+                let color_img = egui::ColorImage::from_rgb(
+                    [img.width() as usize, img.height() as usize],
+                    img.as_raw(),
                 );
-                let cy = rect.min.y + rect.height() * (0.3 + 0.4 * wave);
-                ui.painter().circle_filled(
-                    Pos2::new(col_rect.center().x, cy),
-                    6.0,
-                    accent.gamma_multiply(0.35),
+                if let Some(tex) = &mut self.shader_preview_tex {
+                    tex.set(color_img, egui::TextureOptions::LINEAR);
+                } else {
+                    self.shader_preview_tex = Some(ui.ctx().load_texture(
+                        "parget_shader_preview",
+                        color_img,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                }
+            }
+            if let Some(ref tex) = self.shader_preview_tex {
+                ui.painter().image(
+                    tex.id(),
+                    rect,
+                    egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
                 );
             }
             ui.painter().rect_stroke(
@@ -964,6 +1319,20 @@ impl PargetHubApp {
                 Stroke::new(1.0, accent.gamma_multiply(0.5)),
                 egui::StrokeKind::Inside,
             );
+            ui.horizontal_wrapped(|ui| {
+                for m in self.monitor_wallpapers.states() {
+                    let status = if m.is_paused() { "Paused" } else { "Active" };
+                    badge_pill(
+                        ui,
+                        &format!("{}: {} ({status})", m.monitor_id, m.shader_id),
+                        if m.is_paused() {
+                            Color32::from_rgb(251, 191, 36)
+                        } else {
+                            accent
+                        },
+                    );
+                }
+            });
         });
 
         ui.add_space(10.0);
@@ -1067,12 +1436,33 @@ impl PargetHubApp {
             self.plugin_outputs = run_all_plugins(&self.plugin_host, &self.measures.sensors, peak);
         }
         ui.add_space(6.0);
+        let mut dispatched: Option<(String, String)> = None;
         for out in &self.plugin_outputs {
             card_frame(ui, |ui| {
                 ui.label(RichText::new(&out.plugin_id).strong());
-                render_ui_node(ui, &out.ui, self.accent());
+                if let Some(action) = render_ui_node(ui, &out.ui, self.accent()) {
+                    dispatched = Some((out.plugin_id.clone(), action));
+                }
             });
             ui.add_space(6.0);
+        }
+        if let Some((pid, action)) = dispatched {
+            let peak = self.measures.spectrum.as_ref().map_or(0.0, |s| s.peak);
+            match self.plugin_host.execute_with_action(
+                &pid,
+                &self.measures.sensors,
+                peak,
+                Some(&action),
+            ) {
+                Ok(updated) => {
+                    if let Some(slot) = self.plugin_outputs.iter_mut().find(|o| o.plugin_id == pid)
+                    {
+                        *slot = updated;
+                    }
+                    self.status_toast = Some(format!("Plugin {pid}: action '{action}'"));
+                }
+                Err(e) => self.status_toast = Some(format!("Plugin action error: {e}")),
+            }
         }
     }
 
@@ -1308,6 +1698,30 @@ impl PargetHubApp {
                     self.config.accessibility.high_contrast,
                 );
             }
+            ui.separator();
+            if ui.button("Export Full Suite Backup (.pgpack)").clicked() {
+                let out = PargetConfig::default_data_dir()
+                    .join("exports")
+                    .join("parget-backup.pgpack");
+                let skin_toml = toml::to_string_pretty(&self.studio.layout).ok();
+                match export_suite_pack(
+                    &out,
+                    &SuiteBundle {
+                        id: "custom.hub-backup",
+                        name: "Parget Suite Backup",
+                        version: "0.2.0",
+                        author: LEAD_DEVELOPER,
+                        description: "Exported from Parget Control Hub",
+                        config: &self.config,
+                        skin_toml: skin_toml.as_deref(),
+                        shader_wgsl: Some(DEFAULT_AURORA_WGSL),
+                        tags: vec!["backup".to_string(), "suite".to_string()],
+                    },
+                ) {
+                    Ok(()) => self.status_toast = Some(format!("Exported {}", out.display())),
+                    Err(e) => self.status_toast = Some(format!("Backup error: {e}")),
+                }
+            }
         });
 
         if self.config.ui_mode == UiMode::Power {
@@ -1411,12 +1825,14 @@ impl PargetHubApp {
                         _ => NavTab::Overview,
                     };
                 }
-                PaletteAction::LaunchApp { command } => {
-                    self.status_toast = Some(format!("Launch requested: {command}"));
-                }
-                PaletteAction::OpenUrl { url } => {
-                    self.status_toast = Some(format!("Web search: {url}"));
-                }
+                PaletteAction::LaunchApp { command } => match win_bridge::shell_open(&command) {
+                    Ok(()) => self.status_toast = Some(format!("Launched: {command}")),
+                    Err(e) => self.status_toast = Some(format!("Launch error: {e}")),
+                },
+                PaletteAction::OpenUrl { url } => match win_bridge::shell_open(&url) {
+                    Ok(()) => self.status_toast = Some(format!("Opened: {url}")),
+                    Err(e) => self.status_toast = Some(format!("Open URL error: {e}")),
+                },
                 PaletteAction::CopyResult { value } => {
                     self.status_toast = Some(format!("Result: {value}"));
                 }
@@ -1720,25 +2136,35 @@ fn draw_widget_meters(
     }
 }
 
-fn render_ui_node(ui: &mut egui::Ui, node: &UiNode, accent: Color32) {
+fn render_ui_node(ui: &mut egui::Ui, node: &UiNode, accent: Color32) -> Option<String> {
     match node {
         UiNode::Column { children, .. } => {
+            let mut clicked = None;
             for child in children {
-                render_ui_node(ui, child, accent);
+                if let Some(act) = render_ui_node(ui, child, accent) {
+                    clicked = Some(act);
+                }
             }
+            clicked
         }
         UiNode::Row { children, .. } => {
+            let mut clicked = None;
             ui.horizontal(|ui| {
                 for child in children {
-                    render_ui_node(ui, child, accent);
+                    if let Some(act) = render_ui_node(ui, child, accent) {
+                        clicked = Some(act);
+                    }
                 }
             });
+            clicked
         }
         UiNode::Text { value, .. } => {
             ui.label(value);
+            None
         }
         UiNode::Badge { label, color_hex } => {
             badge_pill(ui, label, hex_color(color_hex, accent));
+            None
         }
         UiNode::Progress {
             label,
@@ -1751,23 +2177,33 @@ fn render_ui_node(ui: &mut egui::Ui, node: &UiNode, accent: Color32) {
                     .text(label)
                     .fill(col),
             );
+            None
         }
-        UiNode::Button { label, .. } => {
-            let _ = ui.button(label);
-        }
+        UiNode::Button { label, action } => ui.button(label).clicked().then(|| action.clone()),
         UiNode::Divider => {
             ui.separator();
+            None
         }
     }
 }
 
 fn register_builtin_demo_plugins(host: &mut PluginHost) {
     let rhai_src = r##"
+if action_name() == "toggle_focus" {
+    if state_get("focus") == "on" {
+        state_set("focus", "off");
+    } else {
+        state_set("focus", "on");
+    }
+}
+let focus = state_get("focus");
 let cpu = get_cpu();
 let ram = get_ram();
-ui_badge("Rhai Sandbox", "#38BDF8");
+ui_badge(if focus == "on" { "Deep Focus ON" } else { "Rhai Sandbox" }, "#38BDF8");
 ui_progress("CPU", cpu / 100.0, "#38BDF8");
 ui_progress("RAM", ram / 100.0, "#818CF8");
+ui_divider();
+ui_button(if focus == "on" { "End Focus Session" } else { "Start Focus Session" }, "toggle_focus");
 "##;
     host.register(LoadedPlugin {
         manifest: PackageManifest {

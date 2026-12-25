@@ -241,8 +241,7 @@ pub fn render_shader_cpu_image(
                 let bar_id = scaled_x.floor();
                 let cell_x = scaled_x.fract();
                 let mask_x = if (0.20..=0.80).contains(&cell_x) {
-                    let edge = ((cell_x - 0.20).min(0.80 - cell_x) / 0.08).clamp(0.0, 1.0);
-                    edge
+                    ((cell_x - 0.20).min(0.80 - cell_x) / 0.08).clamp(0.0, 1.0)
                 } else {
                     0.0
                 };
@@ -278,12 +277,8 @@ pub fn render_shader_cpu_image(
                 let cy = py.floor();
                 let lx = px.fract() - 0.5;
                 let ly = py.fract() - 0.5;
-                let h1 = ((cx * 127.1 + cy * 311.7).sin() * 43_758.547)
-                    .fract()
-                    .abs();
-                let h2 = ((cx * 269.5 + cy * 183.3).sin() * 43_758.547)
-                    .fract()
-                    .abs();
+                let h1 = ((cx * 127.1 + cy * 311.7).sin() * 43_758.547).fract().abs();
+                let h2 = ((cx * 269.5 + cy * 183.3).sin() * 43_758.547).fract().abs();
                 let ox = (h1 - 0.5) * 0.56;
                 let oy = (h2 - 0.5) * 0.56;
                 let d = (lx - ox).hypot(ly - oy);

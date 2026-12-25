@@ -374,8 +374,10 @@ mod tests {
 
     #[test]
     fn dock_auto_hide_reveals_on_edge_hover() {
-        let mut dock = DockController::default();
-        dock.auto_hide = true;
+        let mut dock = DockController {
+            auto_hide: true,
+            ..Default::default()
+        };
         dock.set_edge_hovered(false, true);
         for _ in 0..60 {
             dock.tick(0.05, false);
