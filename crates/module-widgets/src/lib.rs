@@ -1,5 +1,12 @@
 #![forbid(unsafe_code)]
-//! Rainmeter-replacement Desktop Widget Engine, Meters, Widget Studio model, and `.pgskin` export/import.
+//! Rainmeter-replacement Desktop Widget Engine, Meters, Widget Studio model,
+//! Rainmeter `.ini` importer, and `.pgskin` export/import.
+
+pub mod rainmeter_import;
+pub mod studio;
+
+pub use rainmeter_import::{RainmeterImportReport, import_rainmeter_ini, parse_rainmeter_color};
+pub use studio::{WidgetPreset, WidgetStudio};
 
 use data_engine::MeasureKind;
 use parget_core::{

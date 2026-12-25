@@ -130,3 +130,52 @@ pub struct ShowDesktopFlags {
     /// Set `WS_EX_TOOLWINDOW` to hide from Alt+Tab.
     pub tool_window: bool,
 }
+
+/// Recycle Bin usage reported via `SHQueryRecycleBinW`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RecycleBinInfo {
+    /// Total bytes occupied across all Recycle Bins.
+    pub size_bytes: u64,
+    /// Total item count in Recycle Bin.
+    pub item_count: u64,
+}
+
+/// Accent composition policy applied to `Shell_TrayWnd` (TranslucentTB parity).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum TaskbarAccentState {
+    /// Stock Windows taskbar appearance.
+    Normal,
+    /// Fully transparent clear taskbar.
+    Clear,
+    /// Classic Gaussian blur behind taskbar.
+    BlurBehind,
+    /// Windows 10/11 Acrylic blur behind taskbar.
+    #[default]
+    AcrylicBlurBehind,
+    /// Solid opaque colored taskbar.
+    Opaque,
+}
+
+/// Accent state + tint color (`0xAARRGGBB`) pushed to Windows compositor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskbarAppearance {
+    /// Composition accent state.
+    pub state: TaskbarAccentState,
+    /// Tint color in `0xAARRGGBB` (note: Windows `ACCENT_POLICY` uses `0xAABBGGRR` internally).
+    pub tint_argb: u32,
+}
+
+/// Windows 11 DWM backdrop material.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WindowBackdrop {
+    /// Disabled backdrop.
+    None,
+    /// Mica wallpaper-tinted backdrop.
+    Mica,
+    /// Transient Acrylic blur backdrop.
+    Acrylic,
+    /// Mica Alt / Tabbed backdrop.
+    Tabbed,
+}

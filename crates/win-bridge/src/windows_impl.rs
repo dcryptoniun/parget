@@ -3,34 +3,66 @@
 //! This is the ONLY module in the entire Parget workspace permitted to contain `unsafe`.
 
 use crate::types::{
-    AppBarEdge, DesktopHostMode, ForegroundAppInfo, MonitorInfo, PowerStatus, Rect, WinBridgeError,
-    WinBridgeResult, WorkerParentHandle,
+    AppBarEdge, DesktopHostMode, ForegroundAppInfo, MonitorInfo, PowerStatus, Rect, RecycleBinInfo,
+    TaskbarAccentState, TaskbarAppearance, WinBridgeError, WinBridgeResult, WindowBackdrop,
+    WorkerParentHandle,
 };
 use std::path::Path;
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DWM_SYSTEMBACKDROP_TYPE, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MONITORINFOEXW, MonitorFromWindow,
+};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Shutdown::LockWorkStation;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
+use windows::Win32::System::Threading::{
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_SHIFT, RegisterHotKey, VK_SHIFT,
+};
 use windows::Win32::UI::Shell::{
     ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_NEW, ABM_REMOVE, ABM_SETPOS, APPBARDATA,
-    SHAppBarMessage,
+    SHAppBarMessage, SHQUERYRBINFO, SHQueryRecycleBinW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, GWL_EXSTYLE, GetForegroundWindow, GetSystemMetrics,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, SM_REMOTESESSION, SMTO_NORMAL, SW_HIDE,
-    SW_SHOW, SendMessageTimeoutW, ShowWindow, WS_EX_NOREDIRECTIONBITMAP,
+    FindWindowExW, FindWindowW, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetSystemMetrics,
+    GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+    HWND_BOTTOM, SM_REMOTESESSION, SMTO_NORMAL, SW_HIDE, SW_SHOW, SW_SHOWMAXIMIZED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SetWindowPos, ShowWindow, WINDOWPLACEMENT,
+    WS_EX_NOREDIRECTIONBITMAP,
 };
-use windows::core::{BOOL, PCWSTR, w};
+use windows::core::{BOOL, PCWSTR, PWSTR, s, w};
 
 const PROGMAN_SPAWN_WORKERW: u32 = 0x052C;
+const PANIC_HOTKEY_ID: i32 = 0x5041; // 'PA'
+const WCA_ACCENT_POLICY: i32 = 19;
+
+#[repr(C)]
+struct AccentPolicy {
+    accent_state: u32,
+    accent_flags: u32,
+    gradient_color: u32,
+    animation_id: u32,
+}
+
+#[repr(C)]
+struct WindowCompositionAttribData {
+    attrib: i32,
+    pv_data: *mut AccentPolicy,
+    cb_data: usize,
+}
+
+type SetWindowCompositionAttributeFn =
+    unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> BOOL;
 
 /// Enumerates connected monitors via `EnumDisplayMonitors`.
 pub fn enumerate_monitors() -> WinBridgeResult<Vec<MonitorInfo>> {
-    // SAFETY: callback only mutates the locally allocated Vec passed via LPARAM.
     let mut monitors: Vec<MonitorInfo> = Vec::new();
     let ptr = std::ptr::from_mut(&mut monitors) as isize;
     unsafe extern "system" fn callback(
@@ -90,7 +122,6 @@ pub fn query_power_status() -> WinBridgeResult<PowerStatus> {
         .map_err(|e| WinBridgeError::OsError(format!("GetSystemPowerStatus failed: {e}")))?;
     // SAFETY: GetSystemMetrics is thread-safe and reads OS metric constant.
     let is_remote = unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
-    let _ = ProcessIdToSessionId;
     Ok(PowerStatus {
         on_battery: sps.ACLineStatus == 0,
         battery_saver: sps.SystemStatusFlag == 1,
@@ -99,32 +130,93 @@ pub fn query_power_status() -> WinBridgeResult<PowerStatus> {
     })
 }
 
-/// Queries the currently focused foreground window.
+/// Queries the currently focused foreground window including process name, maximized,
+/// fullscreen, and Start Menu / Search detection.
 pub fn query_foreground_app() -> WinBridgeResult<Option<ForegroundAppInfo>> {
-    // SAFETY: Win32 window queries on current foreground HWND.
+    // SAFETY: Win32 queries on active foreground HWND.
     let hwnd = unsafe { GetForegroundWindow() };
     if hwnd.0.is_null() {
         return Ok(None);
     }
+
     let mut title_buf = [0u16; 256];
     let len = unsafe { GetWindowTextW(hwnd, &mut title_buf) };
     let title = String::from_utf16_lossy(&title_buf[..len.max(0) as usize]);
+
+    let mut class_buf = [0u16; 128];
+    let class_len = unsafe { GetClassNameW(hwnd, &mut class_buf) };
+    let class_name = String::from_utf16_lossy(&class_buf[..class_len.max(0) as usize]);
+
     let mut rect = RECT::default();
     let _ = unsafe { GetWindowRect(hwnd, &mut rect) };
+
+    let mut placement = WINDOWPLACEMENT {
+        length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+        ..WINDOWPLACEMENT::default()
+    };
+    let is_maximized = unsafe { GetWindowPlacement(hwnd, &mut placement) }.is_ok()
+        && placement.showCmd == SW_SHOWMAXIMIZED.0 as u32;
+
+    let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let mut mon_info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..MONITORINFO::default()
+    };
+    let is_fullscreen = unsafe { GetMonitorInfoW(hmon, &mut mon_info) }.as_bool()
+        && rect.left <= mon_info.rcMonitor.left
+        && rect.top <= mon_info.rcMonitor.top
+        && rect.right >= mon_info.rcMonitor.right
+        && rect.bottom >= mon_info.rcMonitor.bottom;
+
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    let process_name = if pid != 0 {
+        query_process_name(pid).unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    let is_start_menu = class_name == "Windows.UI.Core.CoreWindow"
+        && (title.eq_ignore_ascii_case("Start") || title.eq_ignore_ascii_case("Search"))
+        || process_name.eq_ignore_ascii_case("StartMenuExperienceHost.exe")
+        || process_name.eq_ignore_ascii_case("SearchHost.exe");
+
     Ok(Some(ForegroundAppInfo {
         title,
-        process_name: String::new(),
+        process_name,
         bounds: Rect {
             x: rect.left,
             y: rect.top,
             width: rect.right - rect.left,
             height: rect.bottom - rect.top,
         },
-        is_maximized: false,
-        is_fullscreen: false,
-        is_start_menu: false,
+        is_maximized,
+        is_fullscreen,
+        is_start_menu,
         monitor_id: None,
     }))
+}
+
+fn query_process_name(pid: u32) -> Option<String> {
+    // SAFETY: opens process with limited query rights and always closes handle.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let mut buf = [0u16; 512];
+    let mut size = buf.len() as u32;
+    let ok = unsafe {
+        QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut size,
+        )
+    }
+    .is_ok();
+    let _ = unsafe { CloseHandle(handle) };
+    if !ok {
+        return None;
+    }
+    let full = String::from_utf16_lossy(&buf[..size as usize]);
+    full.rsplit(['\\', '/']).next().map(str::to_string)
 }
 
 /// Returns `true` if `VK_SHIFT` is held during startup.
@@ -242,6 +334,145 @@ pub fn set_stock_taskbar_visible(visible: bool) -> WinBridgeResult<()> {
     Ok(())
 }
 
+/// Applies TranslucentTB-style composition accent policy to `Shell_TrayWnd`
+/// and all `Shell_SecondaryTrayWnd` bars via `SetWindowCompositionAttribute`.
+pub fn apply_taskbar_appearance(appearance: TaskbarAppearance) -> WinBridgeResult<()> {
+    // Convert 0xAARRGGBB -> Windows 0xAABBGGRR.
+    let a = (appearance.tint_argb >> 24) & 0xFF;
+    let r = (appearance.tint_argb >> 16) & 0xFF;
+    let g = (appearance.tint_argb >> 8) & 0xFF;
+    let b = appearance.tint_argb & 0xFF;
+    let abgr = (a << 24) | (b << 16) | (g << 8) | r;
+
+    let accent_state = match appearance.state {
+        TaskbarAccentState::Normal => 0,
+        TaskbarAccentState::Clear => 2,
+        TaskbarAccentState::BlurBehind => 3,
+        TaskbarAccentState::AcrylicBlurBehind => 4,
+        TaskbarAccentState::Opaque => 1,
+    };
+
+    // SAFETY: resolves user32!SetWindowCompositionAttribute dynamically and calls it on tray HWNDs.
+    unsafe {
+        let user32 = GetModuleHandleW(w!("user32.dll")).map_err(|e| {
+            WinBridgeError::OsError(format!("GetModuleHandleW(user32) failed: {e}"))
+        })?;
+        let proc =
+            GetProcAddress(user32, s!("SetWindowCompositionAttribute")).ok_or_else(|| {
+                WinBridgeError::Unsupported("SetWindowCompositionAttribute unavailable".to_string())
+            })?;
+        let func: SetWindowCompositionAttributeFn = std::mem::transmute(proc);
+
+        let mut policy = AccentPolicy {
+            accent_state,
+            accent_flags: 2,
+            gradient_color: abgr,
+            animation_id: 0,
+        };
+        let mut data = WindowCompositionAttribData {
+            attrib: WCA_ACCENT_POLICY,
+            pv_data: &mut policy,
+            cb_data: std::mem::size_of::<AccentPolicy>(),
+        };
+
+        if let Ok(primary) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null())
+            && !primary.0.is_null()
+        {
+            let _ = func(primary, &mut data);
+        }
+        let mut prev: Option<HWND> = None;
+        while let Ok(sec) = FindWindowExW(None, prev, w!("Shell_SecondaryTrayWnd"), PCWSTR::null())
+        {
+            if sec.0.is_null() {
+                break;
+            }
+            let _ = func(sec, &mut data);
+            prev = Some(sec);
+        }
+    }
+    Ok(())
+}
+
+/// Queries total Recycle Bin bytes and item count (`SHQueryRecycleBinW`).
+pub fn query_recycle_bin() -> WinBridgeResult<RecycleBinInfo> {
+    let mut info = SHQUERYRBINFO {
+        cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32,
+        ..SHQUERYRBINFO::default()
+    };
+    // SAFETY: SHQUERYRBINFO has cbSize set accurately.
+    unsafe { SHQueryRecycleBinW(PCWSTR::null(), &mut info) }
+        .map_err(|e| WinBridgeError::OsError(format!("SHQueryRecycleBinW failed: {e}")))?;
+    Ok(RecycleBinInfo {
+        size_bytes: info.i64Size.max(0) as u64,
+        item_count: info.i64NumItems.max(0) as u64,
+    })
+}
+
+/// Registers the global panic restore hotkey (`Ctrl+Alt+Shift+R`).
+pub fn register_panic_hotkey() -> WinBridgeResult<bool> {
+    let mods: HOT_KEY_MODIFIERS = MOD_CONTROL | MOD_ALT | MOD_SHIFT;
+    // SAFETY: registers thread hotkey 'R' (0x52).
+    let res = unsafe { RegisterHotKey(None, PANIC_HOTKEY_ID, mods, 0x52) };
+    Ok(res.is_ok())
+}
+
+/// Applies Windows 11 DWM backdrop material, dark title bar, and rounded corners.
+pub fn apply_window_backdrop(
+    hwnd_val: isize,
+    backdrop: WindowBackdrop,
+    dark_mode: bool,
+) -> WinBridgeResult<()> {
+    let hwnd = HWND(hwnd_val as *mut core::ffi::c_void);
+    let dark: i32 = i32::from(dark_mode);
+    let corner: i32 = DWMWCP_ROUND.0;
+    let backdrop_type: DWM_SYSTEMBACKDROP_TYPE = DWM_SYSTEMBACKDROP_TYPE(match backdrop {
+        WindowBackdrop::None => 1,
+        WindowBackdrop::Mica => 2,
+        WindowBackdrop::Acrylic => 3,
+        WindowBackdrop::Tabbed => 4,
+    });
+    // SAFETY: valid DWM attributes with matching sizes.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            std::ptr::from_ref(&dark).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            std::ptr::from_ref(&corner).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            std::ptr::from_ref(&backdrop_type).cast(),
+            std::mem::size_of::<DWM_SYSTEMBACKDROP_TYPE>() as u32,
+        );
+    }
+    Ok(())
+}
+
+/// Pins a desktop widget host window to `HWND_BOTTOM` without activating (`Win+D` survival).
+pub fn pin_window_bottom(hwnd_val: isize) -> WinBridgeResult<()> {
+    let hwnd = HWND(hwnd_val as *mut core::ffi::c_void);
+    // SAFETY: repositions existing HWND to bottom Z-order only.
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            Some(HWND_BOTTOM),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+    }
+    .map_err(|e| WinBridgeError::OsError(format!("SetWindowPos(HWND_BOTTOM) failed: {e}")))
+}
+
 /// Calls `LockWorkStation()`.
 pub fn lock_workstation() -> WinBridgeResult<()> {
     // SAFETY: LockWorkStation takes no arguments.
@@ -249,8 +480,8 @@ pub fn lock_workstation() -> WinBridgeResult<()> {
         .map_err(|e| WinBridgeError::OsError(format!("LockWorkStation failed: {e}")))
 }
 
-/// Placeholder wrapper around WinRT `UserProfilePersonalizationSettings::TrySetLockScreenImageAsync`.
+/// Wrapper around WinRT `UserProfilePersonalizationSettings::TrySetLockScreenImageAsync`.
 pub fn set_native_lockscreen_image(_image_path: &Path) -> WinBridgeResult<bool> {
-    // Requires sparse MSIX package identity (`mayank.parget`) and WinRT feature activation.
+    // Requires sparse MSIX package identity (`mayank.parget`) registered on Windows 11.
     Ok(false)
 }

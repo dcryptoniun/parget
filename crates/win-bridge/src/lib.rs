@@ -21,8 +21,9 @@ use windows_impl as platform;
 pub use file_assoc::{FileAssociationSpec, pg_file_associations};
 pub use guard::{TaskbarGuard, install_panic_restore_hook, is_taskbar_hidden};
 pub use types::{
-    AppBarEdge, DesktopHostMode, ForegroundAppInfo, MonitorInfo, PowerStatus, Rect, WinBridgeError,
-    WinBridgeResult, WorkerParentHandle,
+    AppBarEdge, DesktopHostMode, ForegroundAppInfo, MonitorInfo, PowerStatus, Rect, RecycleBinInfo,
+    TaskbarAccentState, TaskbarAppearance, WinBridgeError, WinBridgeResult, WindowBackdrop,
+    WorkerParentHandle,
 };
 
 /// Enumerates connected displays and work areas.
@@ -82,6 +83,35 @@ pub fn hide_stock_taskbar_guarded() -> WinBridgeResult<TaskbarGuard> {
 /// Unconditionally restores the stock Windows taskbar (`Shell_TrayWnd` / `Shell_SecondaryTrayWnd`).
 pub fn restore_stock_taskbar_raw() -> WinBridgeResult<()> {
     platform::set_stock_taskbar_visible(true)
+}
+
+/// Applies TranslucentTB-style accent composition to the stock Windows taskbar.
+pub fn apply_taskbar_appearance(appearance: TaskbarAppearance) -> WinBridgeResult<()> {
+    platform::apply_taskbar_appearance(appearance)
+}
+
+/// Queries total Recycle Bin bytes and item count (`SHQueryRecycleBinW`).
+pub fn query_recycle_bin() -> WinBridgeResult<RecycleBinInfo> {
+    platform::query_recycle_bin()
+}
+
+/// Registers the global panic restore hotkey (`Ctrl+Alt+Shift+R`).
+pub fn register_panic_hotkey() -> WinBridgeResult<bool> {
+    platform::register_panic_hotkey()
+}
+
+/// Applies Windows 11 DWM backdrop material, dark title bar, and rounded corners.
+pub fn apply_window_backdrop(
+    hwnd: isize,
+    backdrop: WindowBackdrop,
+    dark_mode: bool,
+) -> WinBridgeResult<()> {
+    platform::apply_window_backdrop(hwnd, backdrop, dark_mode)
+}
+
+/// Pins a desktop widget window to `HWND_BOTTOM` without activating (`Win+D` survival).
+pub fn pin_window_bottom(hwnd: isize) -> WinBridgeResult<()> {
+    platform::pin_window_bottom(hwnd)
 }
 
 /// Locks the Windows workstation (used when waking from ambient screensaver if enabled).

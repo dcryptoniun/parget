@@ -40,6 +40,16 @@ pub enum MeasureKind {
         /// Expression string.
         expression: String,
     },
+    /// Recycle Bin total size (`SHQueryRecycleBinW`).
+    RecycleBinBytes,
+    /// Recycle Bin item count (`SHQueryRecycleBinW`).
+    RecycleBinCount,
+    /// Percentage of free disk space across mounted volumes.
+    DiskFreePercent,
+    /// Maximum reported CPU/system temperature in Celsius.
+    CpuTemp,
+    /// Latest polled weather condition & temperature.
+    Weather,
 }
 
 /// Resolved value emitted by a Measure.
@@ -60,6 +70,10 @@ pub struct MeasureRegistry {
     pub spectrum: Option<SpectrumFrame>,
     /// Latest NowPlaying snapshot.
     pub media: NowPlayingSnapshot,
+    /// Latest Recycle Bin snapshot.
+    pub recycle_bin: win_bridge::RecycleBinInfo,
+    /// Latest weather snapshot if polled.
+    pub weather: Option<crate::web_measures::WeatherSnapshot>,
 }
 
 impl MeasureRegistry {
@@ -82,6 +96,17 @@ impl MeasureRegistry {
             "peak".to_string(),
             f64::from(self.spectrum.as_ref().map_or(0.0, |s| s.peak * 100.0)),
         );
+        vars.insert(
+            "recycle_bytes".to_string(),
+            self.recycle_bin.size_bytes as f64,
+        );
+        vars.insert(
+            "recycle_items".to_string(),
+            self.recycle_bin.item_count as f64,
+        );
+        if let Some(ref w) = self.weather {
+            vars.insert("temp_c".to_string(), w.temp_c);
+        }
         vars
     }
 
@@ -155,6 +180,48 @@ impl MeasureRegistry {
                     },
                 }
             }
+            MeasureKind::RecycleBinBytes => MeasureValue {
+                numeric: self.recycle_bin.size_bytes as f64,
+                formatted: format_bytes(self.recycle_bin.size_bytes),
+            },
+            MeasureKind::RecycleBinCount => MeasureValue {
+                numeric: self.recycle_bin.item_count as f64,
+                formatted: format!("{} items", self.recycle_bin.item_count),
+            },
+            MeasureKind::DiskFreePercent => {
+                let pct = if self.sensors.disk_total_bytes > 0 {
+                    (self.sensors.disk_available_bytes as f64
+                        / self.sensors.disk_total_bytes as f64)
+                        * 100.0
+                } else {
+                    0.0
+                };
+                MeasureValue {
+                    numeric: pct,
+                    formatted: format!("{pct:.0}% free"),
+                }
+            }
+            MeasureKind::CpuTemp => {
+                let t = self.sensors.max_temp_celsius.unwrap_or(0.0);
+                MeasureValue {
+                    numeric: f64::from(t),
+                    formatted: if self.sensors.max_temp_celsius.is_some() {
+                        format!("{t:.0}°C")
+                    } else {
+                        "N/A".to_string()
+                    },
+                }
+            }
+            MeasureKind::Weather => match &self.weather {
+                Some(w) => MeasureValue {
+                    numeric: w.temp_c,
+                    formatted: format!("{:.0}°C · {}", w.temp_c, w.condition),
+                },
+                None => MeasureValue {
+                    numeric: 0.0,
+                    formatted: "—".to_string(),
+                },
+            },
         }
     }
 }

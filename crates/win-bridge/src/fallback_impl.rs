@@ -120,3 +120,35 @@ pub fn lock_workstation() -> WinBridgeResult<()> {
 pub fn set_native_lockscreen_image(_image_path: &Path) -> WinBridgeResult<bool> {
     Ok(false)
 }
+
+/// Returns empty Recycle Bin info on non-Windows hosts.
+pub fn query_recycle_bin() -> WinBridgeResult<crate::types::RecycleBinInfo> {
+    Ok(crate::types::RecycleBinInfo::default())
+}
+
+/// Records requested taskbar composition appearance without calling Win32.
+pub fn apply_taskbar_appearance(
+    appearance: crate::types::TaskbarAppearance,
+) -> WinBridgeResult<()> {
+    tracing::debug!(?appearance, "simulated taskbar composition accent applied");
+    Ok(())
+}
+
+/// Returns `true` for registering simulated global hotkeys.
+pub fn register_panic_hotkey() -> WinBridgeResult<bool> {
+    Ok(false)
+}
+
+/// No-op DWM backdrop helper on non-Windows hosts.
+pub fn apply_window_backdrop(
+    _hwnd: isize,
+    _backdrop: crate::types::WindowBackdrop,
+    _dark_mode: bool,
+) -> WinBridgeResult<()> {
+    Ok(())
+}
+
+/// No-op Win+D Z-order pinning on non-Windows hosts.
+pub fn pin_window_bottom(_hwnd: isize) -> WinBridgeResult<()> {
+    Ok(())
+}
