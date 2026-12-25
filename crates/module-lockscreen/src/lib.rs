@@ -7,6 +7,8 @@
 //! 2. **Ambient Screensaver (`.scr`)**: manages idle/clock/media state and optional
 //!    `LockWorkStation()` handoff on wake.
 
+pub mod bitmap_font;
+
 use chrono::Local;
 use image::{Rgb, RgbImage};
 use parget_core::LockscreenConfig;
@@ -86,12 +88,37 @@ pub fn render_lockscreen_wallpaper(
         *pixel = Rgb([r, g, b]);
     }
 
-    // Subtle frosted info-card frame reserved for weather/agenda/quote metadata bands.
+    // Center hero clock & date typography.
+    let (time_str, date_str) = ambient_clock_strings();
+    let clock_scale = (h / 95).clamp(3, 14);
+    let clock_w = bitmap_font::measure_text_width(&time_str, clock_scale);
+    let clock_x = w.saturating_sub(clock_w) / 2;
+    bitmap_font::draw_text(
+        &mut img,
+        &time_str,
+        clock_x,
+        h / 6,
+        clock_scale,
+        Rgb([244, 241, 234]),
+    );
+    let date_scale = (clock_scale / 4).clamp(1, 4);
+    let date_w = bitmap_font::measure_text_width(&date_str, date_scale);
+    let date_x = w.saturating_sub(date_w) / 2;
+    bitmap_font::draw_text(
+        &mut img,
+        &date_str,
+        date_x,
+        h / 6 + clock_scale * 9,
+        date_scale,
+        Rgb([ar, ag, ab]),
+    );
+
+    // Subtle frosted info-card with baked weather/agenda/quote typography.
     if cfg.bake_weather || cfg.bake_agenda || cfg.bake_quote {
         let card_x = w / 16;
-        let card_y = (h * 68) / 100;
-        let card_w = (w * 34) / 100;
-        let card_h = (h * 20) / 100;
+        let card_y = (h * 64) / 100;
+        let card_w = (w * 42) / 100;
+        let card_h = (h * 26) / 100;
         for y in card_y..(card_y + card_h).min(h) {
             for x in card_x..(card_x + card_w).min(w) {
                 let border = x == card_x
@@ -113,6 +140,34 @@ pub fn render_lockscreen_wallpaper(
                     ]);
                 }
             }
+        }
+
+        let text_scale = (h / 360).clamp(1, 3);
+        let mut ty = card_y + text_scale * 8;
+        let tx = card_x + text_scale * 10;
+        if cfg.bake_weather
+            && let Some(ref weather) = content.weather
+        {
+            bitmap_font::draw_text(&mut img, weather, tx, ty, text_scale, Rgb([ar, ag, ab]));
+            ty += text_scale * 12;
+        }
+        if cfg.bake_agenda {
+            for line in content.agenda.iter().take(3) {
+                bitmap_font::draw_text(&mut img, line, tx, ty, text_scale, Rgb([226, 232, 240]));
+                ty += text_scale * 10;
+            }
+        }
+        if cfg.bake_quote
+            && let Some(q) = cfg.custom_quote.as_ref().or(content.quote.as_ref())
+        {
+            bitmap_font::draw_text(
+                &mut img,
+                q,
+                tx,
+                ty + text_scale * 2,
+                text_scale,
+                Rgb([148, 163, 184]),
+            );
         }
     }
 

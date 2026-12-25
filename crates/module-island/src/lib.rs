@@ -235,6 +235,31 @@ impl IslandController {
         }
     }
 
+    /// Removes a file path from the Island File Shelf.
+    pub fn remove_from_shelf(&mut self, path: &str) {
+        self.file_shelf.retain(|p| p != path);
+    }
+
+    /// Clears all staged File Shelf paths.
+    pub fn clear_shelf(&mut self) {
+        self.file_shelf.clear();
+    }
+
+    /// Dismisses a notification by index.
+    pub fn dismiss_notification(&mut self, idx: usize) {
+        let _ = self.notifications.remove(idx);
+    }
+
+    /// Clears all queued notifications.
+    pub fn clear_notifications(&mut self) {
+        self.notifications.clear();
+    }
+
+    /// Clears clipboard history.
+    pub fn clear_clipboard(&mut self) {
+        self.clipboard_history.clear();
+    }
+
     /// Advances springs, HUD expiry, OLED auto-hide, and Pomodoro timer.
     /// Returns `true` if redraws are still needed (false allows 0% GPU idle-sleep).
     pub fn tick(

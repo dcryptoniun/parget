@@ -197,6 +197,90 @@ impl DockController {
         self.reserved_rect = None;
         Ok(())
     }
+
+    /// Maps Parget's resolved [`SurfaceMaterial`] to Windows `TaskbarAppearance`
+    /// and pushes it through `win_bridge::apply_taskbar_appearance`.
+    pub fn apply_translucent_taskbar(
+        &mut self,
+        cfg: &DockConfig,
+        ctx: &TaskbarContext,
+    ) -> WinBridgeResult<win_bridge::TaskbarAppearance> {
+        let mat = self.resolve_material(cfg, ctx);
+        let appearance = match mat {
+            SurfaceMaterial::Transparent => win_bridge::TaskbarAppearance {
+                state: win_bridge::TaskbarAccentState::Clear,
+                tint_argb: 0x00_00_00_00,
+            },
+            SurfaceMaterial::Blur => win_bridge::TaskbarAppearance {
+                state: win_bridge::TaskbarAccentState::BlurBehind,
+                tint_argb: 0x66_0E_10_14,
+            },
+            SurfaceMaterial::Acrylic | SurfaceMaterial::Mica => win_bridge::TaskbarAppearance {
+                state: win_bridge::TaskbarAccentState::AcrylicBlurBehind,
+                tint_argb: 0x88_12_16_20,
+            },
+            SurfaceMaterial::Solid => win_bridge::TaskbarAppearance {
+                state: win_bridge::TaskbarAccentState::Opaque,
+                tint_argb: 0xFF_0E_10_14,
+            },
+        };
+        win_bridge::apply_taskbar_appearance(appearance)?;
+        Ok(appearance)
+    }
+
+    /// Pins a new item onto the Dock (deduplicated by `id`).
+    pub fn pin_item(&mut self, item: DockItem) {
+        if !self.items.iter().any(|e| e.item.id == item.id) {
+            self.items.push(DockItemState {
+                item,
+                scale: Spring::new(1.0, SpringConfig::dock_magnify()),
+            });
+        }
+    }
+
+    /// Unpins / removes a dock item by ID.
+    pub fn unpin_item(&mut self, item_id: &str) -> bool {
+        let before = self.items.len();
+        self.items.retain(|e| e.item.id != item_id);
+        self.items.len() < before
+    }
+
+    /// Moves a dock item left or right by one position.
+    pub fn reorder_item(&mut self, item_id: &str, move_right: bool) {
+        if let Some(idx) = self.items.iter().position(|e| e.item.id == item_id) {
+            if move_right && idx + 1 < self.items.len() {
+                self.items.swap(idx, idx + 1);
+            } else if !move_right && idx > 0 {
+                self.items.swap(idx, idx - 1);
+            }
+        }
+    }
+}
+
+/// Configurable module slots for the YASB-style Top Status Bar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopBarLayout {
+    /// Left-aligned modules (e.g., `workspaces`, `window_title`).
+    pub left: Vec<String>,
+    /// Center-aligned modules (e.g., `clock`, `media`).
+    pub center: Vec<String>,
+    /// Right-aligned modules (e.g., `cpu_ram`, `network`, `battery`, `tray`).
+    pub right: Vec<String>,
+}
+
+impl Default for TopBarLayout {
+    fn default() -> Self {
+        Self {
+            left: vec!["workspaces".to_string(), "window_title".to_string()],
+            center: vec!["media".to_string(), "clock".to_string()],
+            right: vec![
+                "cpu_ram".to_string(),
+                "network".to_string(),
+                "battery".to_string(),
+                "tray".to_string(),
+            ],
+        }
+    }
 }
 
 #[cfg(test)]
@@ -245,5 +329,28 @@ mod tests {
         assert!(win_bridge::is_taskbar_hidden());
         dock.panic_restore().expect("restore");
         assert!(!win_bridge::is_taskbar_hidden());
+    }
+
+    #[test]
+    fn dock_pin_reorder_and_translucent_tb_mapping() {
+        let mut dock = DockController::default();
+        let count = dock.items.len();
+        dock.pin_item(DockItem {
+            id: "calc".to_string(),
+            label: "Calculator".to_string(),
+            command: "calc.exe".to_string(),
+            color_hex: "#38BDF8".to_string(),
+            running: false,
+            pinned: true,
+        });
+        assert_eq!(dock.items.len(), count + 1);
+        dock.reorder_item("calc", false);
+        assert_eq!(dock.items[count - 1].item.id, "calc");
+        assert!(dock.unpin_item("calc"));
+
+        let app = dock
+            .apply_translucent_taskbar(&DockConfig::default(), &TaskbarContext::default())
+            .expect("accent");
+        assert_eq!(app.state, win_bridge::TaskbarAccentState::Clear);
     }
 }

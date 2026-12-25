@@ -34,12 +34,36 @@ pub fn run_rhai_script(
         0.0
     };
     let can_sensors = grants.can_read_sensors();
+    let net_down = if can_sensors {
+        sensors.net_rx_bytes_per_sec as i64
+    } else {
+        0
+    };
+    let net_up = if can_sensors {
+        sensors.net_tx_bytes_per_sec as i64
+    } else {
+        0
+    };
+    let battery = if can_sensors {
+        i64::from(sensors.battery_percent.unwrap_or(100))
+    } else {
+        0
+    };
+    let uptime = if can_sensors {
+        sensors.uptime_secs as i64
+    } else {
+        0
+    };
     let can_fft = grants.can_read_audio_fft();
     let peak = if can_fft { f64::from(fft_peak) } else { 0.0 };
     let grants_http = grants.clone();
 
     engine.register_fn("get_cpu", move || -> f64 { cpu });
     engine.register_fn("get_ram", move || -> f64 { mem });
+    engine.register_fn("get_net_down", move || -> i64 { net_down });
+    engine.register_fn("get_net_up", move || -> i64 { net_up });
+    engine.register_fn("get_battery", move || -> i64 { battery });
+    engine.register_fn("get_uptime", move || -> i64 { uptime });
     engine.register_fn("get_fft_peak", move || -> f64 { peak });
     engine.register_fn("has_sensors", move || -> bool { can_sensors });
     engine.register_fn("has_audio_fft", move || -> bool { can_fft });
@@ -88,6 +112,27 @@ pub fn run_rhai_script(
             }
         },
     );
+
+    let e_btn = Arc::clone(&emitted);
+    engine.register_fn("ui_button", move |label: &str, action: &str| {
+        if let Ok(mut list) = e_btn.lock()
+            && list.len() < MAX_UI_NODES
+        {
+            list.push(UiNode::Button {
+                label: label.to_string(),
+                action: action.to_string(),
+            });
+        }
+    });
+
+    let e_div = Arc::clone(&emitted);
+    engine.register_fn("ui_divider", move || {
+        if let Ok(mut list) = e_div.lock()
+            && list.len() < MAX_UI_NODES
+        {
+            list.push(UiNode::Divider);
+        }
+    });
 
     let ast: AST = engine
         .compile(source)
