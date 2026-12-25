@@ -5,6 +5,18 @@
 //! 2.5D mouse-reactive depth parallax math, multi-monitor span/duplicate layout calculation,
 //! Lively-parity+ smart pause evaluation, and automatic GPU-to-CPU software fallback.
 
+pub mod effects;
+pub mod shaders;
+
+pub use effects::{
+    SlideTransition, SlideshowController, VideoFormat, VideoPlaybackState, blend_frames,
+    detect_video_format, render_depth_parallax,
+};
+pub use shaders::{
+    BUILTIN_SHADERS, BuiltinShader, find_builtin_shader, full_wgsl_source, render_shader_cpu_image,
+    validate_wgsl_structure,
+};
+
 use anim_engine::{Spring2D, SpringConfig};
 use bytemuck::{Pod, Zeroable};
 use data_engine::SpectrumFrame;

@@ -5,8 +5,8 @@ use clap::Parser;
 use parget_core::{APP_NAME, PACKAGE_ID, SmartPauseRules};
 use std::path::PathBuf;
 use worker_wallpaper::{
-    DEFAULT_AURORA_WGSL, ShaderUniforms, evaluate_smart_pause, probe_backend,
-    render_aurora_frame_cpu,
+    BUILTIN_SHADERS, ShaderUniforms, evaluate_smart_pause, find_builtin_shader, full_wgsl_source,
+    probe_backend, render_shader_cpu_image, validate_wgsl_structure,
 };
 
 #[derive(Debug, Parser)]
@@ -18,16 +18,22 @@ struct Args {
     /// Print probed renderer backend and smart-pause status as JSON.
     #[arg(long)]
     status: bool,
-    /// Render a single Aurora Mesh preview frame to PNG (uses CPU fallback when headless).
+    /// List all 5 built-in WGSL live wallpaper shaders as JSON.
+    #[arg(long)]
+    list_shaders: bool,
+    /// Render a single frame from a built-in shader preset to PNG.
     #[arg(long)]
     render_frame: Option<PathBuf>,
+    /// Built-in shader preset ID (e.g. `aurora-mesh`, `basalt-waves`, `liquid-glass`, `audio-horizon`, `monolith-stars`).
+    #[arg(long, default_value = "aurora-mesh")]
+    preset: String,
     /// Output frame width.
     #[arg(long, default_value_t = 1280)]
     width: u32,
     /// Output frame height.
     #[arg(long, default_value_t = 720)]
     height: u32,
-    /// Optional shader path to inspect size/readability.
+    /// Optional external WGSL shader path to validate.
     #[arg(long)]
     shader: Option<PathBuf>,
 }
@@ -38,6 +44,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let args = Args::parse();
+
+    if args.list_shaders {
+        let items: Vec<_> = BUILTIN_SHADERS
+            .iter()
+            .map(|s| {
+                serde_json::json!({
+                    "id": s.id,
+                    "name": s.name,
+                    "description": s.description,
+                })
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&items)?);
+        return Ok(());
+    }
+
     let backend = probe_backend(false, true);
     let power = win_bridge::query_power_status().ok();
     let pause = evaluate_smart_pause(
@@ -49,20 +71,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     if let Some(shader_path) = args.shader {
-        let len = std::fs::metadata(&shader_path)?.len();
-        println!("shader '{}' loaded ({len} bytes)", shader_path.display());
-    } else {
+        let src = std::fs::read_to_string(&shader_path)?;
+        validate_wgsl_structure(&src)?;
+        println!(
+            "validated WGSL shader '{}' ({} bytes)",
+            shader_path.display(),
+            src.len()
+        );
+    } else if let Some(s) = find_builtin_shader(&args.preset) {
+        let full = full_wgsl_source(s);
         tracing::debug!(
-            bytes = DEFAULT_AURORA_WGSL.len(),
-            "using built-in aurora shader"
+            preset = s.id,
+            bytes = full.len(),
+            "loaded built-in WGSL shader"
         );
     }
 
     if let Some(out) = args.render_frame {
         let uniforms =
             ShaderUniforms::new(args.width as f32, args.height as f32, 0.5, 0.4, 1.5, None);
-        render_aurora_frame_cpu(&out, args.width, args.height, uniforms)?;
-        println!("rendered wallpaper frame to {}", out.display());
+        let img = render_shader_cpu_image(&args.preset, args.width, args.height, uniforms);
+        if let Some(parent) = out.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        img.save(&out)?;
+        println!("rendered '{}' frame to {}", args.preset, out.display());
     }
 
     if args.status || std::env::args().len() == 1 {
@@ -70,6 +103,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "app": APP_NAME,
             "package_id": PACKAGE_ID,
             "backend": backend,
+            "active_preset": args.preset,
+            "shader_count": BUILTIN_SHADERS.len(),
             "pause_decision": pause,
             "monitors": win_bridge::enumerate_monitors().unwrap_or_default(),
         });
