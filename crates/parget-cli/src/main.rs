@@ -1,23 +1,27 @@
 #![forbid(unsafe_code)]
-//! `parget` command-line interface for automation, `.pg*` packaging, samples, and diagnostics.
+//! `parget` command-line interface for automation, `.pg*` packaging, Rainmeter `.ini` import,
+//! suite `.pgpack` backup/restore, fuzzy command palette, live IPC control, and diagnostics.
 
 use clap::{Parser, Subcommand};
-use data_engine::{AudioSpectrumAnalyzer, SensorCollector, generate_demo_samples};
+use data_engine::{AudioSpectrumAnalyzer, SensorCollector, eval_expression, generate_demo_samples};
 use ed25519_dalek::SigningKey;
 use module_lockscreen::{LockscreenOverlayContent, render_lockscreen_wallpaper};
-use module_widgets::{SkinLayout, export_pgskin};
+use module_widgets::{SkinLayout, export_pgskin, import_rainmeter_ini};
 use parget_core::{
-    APP_NAME, COMMUNITY_REGISTRY_REPO, Capability, LEAD_DEVELOPER, MSIX_IDENTITY, PACKAGE_ID,
-    PALETTE_HOTKEY, PANIC_HOTKEY, PROGID_PREFIX, PackageKind, PackageManifest, PargetConfig,
-    RegistryIndex, RegistryQuery, STUDIO_NAME, SettingSchema, UpdateManifest, build_package,
-    extract_package, inspect_package, sign_manifest, validate_package, verify_manifest_signature,
+    APP_NAME, COMMUNITY_REGISTRY_REPO, Capability, DEFAULT_IPC_PORT, IpcCommand, IpcResponse,
+    IpcServer, LEAD_DEVELOPER, MSIX_IDENTITY, PACKAGE_ID, PALETTE_HOTKEY, PANIC_HOTKEY,
+    PROGID_PREFIX, PackageKind, PackageManifest, PaletteEngine, PargetConfig, RegistryIndex,
+    RegistryQuery, STUDIO_NAME, SettingSchema, SuiteBundle, UpdateManifest, apply_suite_pack,
+    build_package, default_ipc_state_path, export_suite_pack, extract_package, inspect_package,
+    sign_manifest, try_send_default, validate_package, verify_manifest_signature,
 };
 use plugin_host::{CapabilityGrantSet, LoadedPlugin, PluginHost, PluginRuntime};
 use rand::rngs::OsRng;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use worker_wallpaper::DEFAULT_AURORA_WGSL;
+use std::sync::{Arc, Mutex};
+use worker_wallpaper::{BUILTIN_SHADERS, DEFAULT_AURORA_WGSL};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -32,8 +36,16 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Show identity, monitors, power state, and active profile.
+    /// Show identity, monitors, power state, Recycle Bin, and active profile.
     Status,
+    /// Ping a running Parget Hub / daemon over authenticated loopback IPC.
+    Ping,
+    /// Run a headless Parget loopback IPC daemon serving live CLI automation.
+    Daemon {
+        /// Loopback port (`0` for ephemeral).
+        #[arg(long, default_value_t = DEFAULT_IPC_PORT)]
+        port: u16,
+    },
     /// Manage live wallpapers.
     Wallpaper {
         #[command(subcommand)]
@@ -49,6 +61,26 @@ enum Commands {
         #[command(subcommand)]
         action: PackageAction,
     },
+    /// Convert a legacy Rainmeter `.ini` skin directly into a Parget `.pgskin` bundle.
+    ImportRainmeter {
+        /// Input Rainmeter `.ini` path.
+        input: PathBuf,
+        /// Output `.pgskin` path.
+        output: PathBuf,
+        /// Optional display name override.
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Export or apply all-in-one `.pgpack` suite presets/backups.
+    Pack {
+        #[command(subcommand)]
+        action: PackAction,
+    },
+    /// Query the Flow-Launcher-class fuzzy Command Palette (calculator, unit conversions, bangs, actions).
+    Palette {
+        /// Search query or math expression.
+        query: Vec<String>,
+    },
     /// Shorthand for installing a `.pgskin`, `.pgwall`, `.pgtheme`, `.pgplug`, or `.pgpack`.
     Install {
         /// Path to the `.pg*` bundle.
@@ -59,7 +91,7 @@ enum Commands {
         #[command(subcommand)]
         action: SamplesAction,
     },
-    /// Render a dynamic lockscreen wallpaper PNG.
+    /// Render a dynamic lockscreen wallpaper PNG with baked clock/weather/agenda text.
     Lockscreen {
         #[command(subcommand)]
         action: LockscreenAction,
@@ -81,13 +113,13 @@ enum Commands {
     },
     /// Immediately restore the stock Windows taskbar (`Ctrl+Alt+Shift+R`).
     PanicRestore,
-    /// Output live hardware sensor, FFT, and backend diagnostics as JSON.
+    /// Output live hardware sensor, Recycle Bin, FFT, and backend diagnostics as JSON.
     Diag,
 }
 
 #[derive(Debug, Subcommand)]
 enum WallpaperAction {
-    /// Set active wallpaper path/ID in config.
+    /// Set active wallpaper path/ID in config (and notify running daemon).
     Set {
         path: String,
         #[arg(long)]
@@ -97,13 +129,15 @@ enum WallpaperAction {
     Pause,
     /// Resume live wallpapers.
     Resume,
+    /// List all built-in WGSL shader wallpaper presets.
+    List,
 }
 
 #[derive(Debug, Subcommand)]
 enum ProfileAction {
     /// List configured profiles.
     List,
-    /// Load and persist a named profile.
+    /// Load and persist a named profile (and notify running daemon).
     Load { id: String },
 }
 
@@ -115,6 +149,18 @@ enum PackageAction {
     Validate { file: PathBuf },
     /// List `.pg*` ProgID file associations.
     Associations,
+}
+
+#[derive(Debug, Subcommand)]
+enum PackAction {
+    /// Export current config, theme, default skin, and Aurora shader into a `.pgpack`.
+    Export {
+        output: PathBuf,
+        #[arg(long, default_value = "My Parget Suite")]
+        name: String,
+    },
+    /// Apply a `.pgpack` suite preset into Parget config.
+    Apply { file: PathBuf },
 }
 
 #[derive(Debug, Subcommand)]
@@ -197,9 +243,108 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "safe_mode": win_bridge::is_safe_mode_requested(),
                 "monitors": win_bridge::enumerate_monitors().unwrap_or_default(),
                 "power": win_bridge::query_power_status().ok(),
+                "recycle_bin": win_bridge::query_recycle_bin().ok(),
+                "builtin_shaders": BUILTIN_SHADERS.len(),
                 "backend": worker_wallpaper::probe_backend(false, true),
             });
             println!("{}", serde_json::to_string_pretty(&status)?);
+        }
+        Commands::Ping => match try_send_default(IpcCommand::Ping) {
+            Some(resp) => println!("{}", serde_json::to_string_pretty(&resp)?),
+            None => {
+                eprintln!("No running Parget Hub / daemon IPC session found.");
+                std::process::exit(1);
+            }
+        },
+        Commands::Daemon { port } => {
+            let state_path = default_ipc_state_path();
+            let shared_cfg = Arc::new(Mutex::new(cfg.clone()));
+            let cfg_path_clone = cfg_path.clone();
+            let server = IpcServer::start(port, state_path.clone(), move |cmd| {
+                let Ok(mut guard) = shared_cfg.lock() else {
+                    return IpcResponse::Error {
+                        message: "config lock poisoned".to_string(),
+                    };
+                };
+                match cmd {
+                    IpcCommand::Ping => IpcResponse::Ok {
+                        message: "pong".to_string(),
+                        data: Some(serde_json::json!({
+                            "package_id": PACKAGE_ID,
+                            "active_profile": guard.active_profile,
+                        })),
+                    },
+                    IpcCommand::WallpaperSet { path, monitor } => {
+                        if let Some(m) = monitor {
+                            guard
+                                .wallpaper
+                                .monitor_assignments
+                                .insert(format!("DISPLAY{m}"), path.clone());
+                        } else {
+                            guard.wallpaper.active_wallpaper = Some(path.clone());
+                        }
+                        guard.wallpaper.enabled = true;
+                        let _ = guard.save_to_path(&cfg_path_clone);
+                        IpcResponse::Ok {
+                            message: format!("wallpaper set to {path}"),
+                            data: None,
+                        }
+                    }
+                    IpcCommand::WallpaperPause => {
+                        guard.wallpaper.enabled = false;
+                        let _ = guard.save_to_path(&cfg_path_clone);
+                        IpcResponse::Ok {
+                            message: "wallpaper paused".to_string(),
+                            data: None,
+                        }
+                    }
+                    IpcCommand::WallpaperResume => {
+                        guard.wallpaper.enabled = true;
+                        let _ = guard.save_to_path(&cfg_path_clone);
+                        IpcResponse::Ok {
+                            message: "wallpaper resumed".to_string(),
+                            data: None,
+                        }
+                    }
+                    IpcCommand::ProfileLoad { id } => match guard.apply_profile(&id) {
+                        Ok(p) => {
+                            let _ = guard.save_to_path(&cfg_path_clone);
+                            IpcResponse::Ok {
+                                message: format!("loaded profile {}", p.id),
+                                data: None,
+                            }
+                        }
+                        Err(e) => IpcResponse::Error {
+                            message: e.to_string(),
+                        },
+                    },
+                    IpcCommand::PanicRestoreTaskbar => {
+                        let _ = win_bridge::restore_stock_taskbar_raw();
+                        let _ = win_bridge::release_appbar();
+                        IpcResponse::Ok {
+                            message: "stock taskbar restored".to_string(),
+                            data: None,
+                        }
+                    }
+                    IpcCommand::Diagnostics => IpcResponse::Ok {
+                        message: "ok".to_string(),
+                        data: Some(serde_json::json!({
+                            "active_profile": guard.active_profile,
+                            "wallpaper_enabled": guard.wallpaper.enabled,
+                        })),
+                    },
+                    other => IpcResponse::Ok {
+                        message: format!("accepted {other:?}"),
+                        data: None,
+                    },
+                }
+            })?;
+            println!(
+                "Parget IPC daemon listening on {} (state: {})",
+                server.local_addr(),
+                state_path.display()
+            );
+            std::thread::park();
         }
         Commands::Wallpaper { action } => match action {
             WallpaperAction::Set { path, monitor } => {
@@ -212,17 +357,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 cfg.wallpaper.enabled = true;
                 cfg.save_to_path(&cfg_path)?;
-                println!("Set wallpaper to '{path}' (monitor: {:?})", monitor);
+                let live = try_send_default(IpcCommand::WallpaperSet {
+                    path: path.clone(),
+                    monitor,
+                })
+                .is_some();
+                println!("Set wallpaper to '{path}' (monitor: {monitor:?}, live_ipc: {live})");
             }
             WallpaperAction::Pause => {
                 cfg.wallpaper.enabled = false;
                 cfg.save_to_path(&cfg_path)?;
+                let _ = try_send_default(IpcCommand::WallpaperPause);
                 println!("Live wallpaper paused.");
             }
             WallpaperAction::Resume => {
                 cfg.wallpaper.enabled = true;
                 cfg.save_to_path(&cfg_path)?;
+                let _ = try_send_default(IpcCommand::WallpaperResume);
                 println!("Live wallpaper resumed.");
+            }
+            WallpaperAction::List => {
+                for s in BUILTIN_SHADERS {
+                    println!("{:<18} {} — {}", s.id, s.name, s.description);
+                }
             }
         },
         Commands::Profile { action } => match action {
@@ -235,7 +392,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ProfileAction::Load { id } => {
                 let p = cfg.apply_profile(&id)?;
                 cfg.save_to_path(&cfg_path)?;
-                println!("Loaded profile '{}' ({})", p.name, p.id);
+                let live = try_send_default(IpcCommand::ProfileLoad { id: p.id.clone() }).is_some();
+                println!("Loaded profile '{}' ({}, live_ipc: {live})", p.name, p.id);
             }
         },
         Commands::Package { action } => match action {
@@ -255,6 +413,73 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("{}", serde_json::to_string_pretty(&specs)?);
             }
         },
+        Commands::ImportRainmeter {
+            input,
+            output,
+            name,
+        } => {
+            let ini = fs::read_to_string(&input)?;
+            let skin_name = name.unwrap_or_else(|| {
+                input
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Imported Skin")
+                    .to_string()
+            });
+            let (layout, report) = import_rainmeter_ini(&skin_name, &ini);
+            let id = format!(
+                "imported.{}",
+                skin_name.to_ascii_lowercase().replace(' ', "-")
+            );
+            export_pgskin(&output, &id, "1.0.0", &layout)?;
+            println!(
+                "Imported {} measures & {} meters -> {}",
+                report.measures_parsed,
+                report.meters_converted,
+                output.display()
+            );
+            for w in report.warnings {
+                eprintln!("warning: {w}");
+            }
+        }
+        Commands::Pack { action } => match action {
+            PackAction::Export { output, name } => {
+                let skin_toml = toml::to_string_pretty(&SkinLayout::core_system_pulse())?;
+                export_suite_pack(
+                    &output,
+                    &SuiteBundle {
+                        id: "custom.suite-backup",
+                        name: &name,
+                        version: "1.0.0",
+                        author: LEAD_DEVELOPER,
+                        description: "All-in-one Parget suite backup",
+                        config: &cfg,
+                        skin_toml: Some(&skin_toml),
+                        shader_wgsl: Some(DEFAULT_AURORA_WGSL),
+                        tags: vec!["backup".to_string(), "suite".to_string()],
+                    },
+                )?;
+                println!("Exported suite preset -> {}", output.display());
+            }
+            PackAction::Apply { file } => {
+                let dest = PargetConfig::default_data_dir().join("active-suite");
+                let applied = apply_suite_pack(&file, &dest)?;
+                applied.config.save_to_path(&cfg_path)?;
+                println!(
+                    "Applied suite '{}' (skin: {}, shader: {})",
+                    applied.name, applied.has_skin, applied.has_shader
+                );
+            }
+        },
+        Commands::Palette { query } => {
+            let q = query.join(" ");
+            if let Ok(val) = eval_expression(&q, &HashMap::new()) {
+                println!("= {val}");
+            }
+            let engine = PaletteEngine::with_defaults();
+            let hits = engine.search(&q, 8);
+            println!("{}", serde_json::to_string_pretty(&hits)?);
+        }
         Commands::Install { file } => {
             let report = validate_package(&file);
             if !report.valid {
@@ -382,6 +607,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         },
         Commands::PanicRestore => {
+            let _ = try_send_default(IpcCommand::PanicRestoreTaskbar);
             win_bridge::restore_stock_taskbar_raw()?;
             let _ = win_bridge::release_appbar();
             println!("Stock Windows taskbar restored.");
@@ -395,7 +621,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "package_id": PACKAGE_ID,
                 "msix_identity": MSIX_IDENTITY,
                 "sensors": sensors,
+                "recycle_bin": win_bridge::query_recycle_bin().ok(),
                 "fft_preview": frame,
+                "builtin_shaders": BUILTIN_SHADERS.len(),
                 "backend": worker_wallpaper::probe_backend(false, true),
                 "monitors": win_bridge::enumerate_monitors().unwrap_or_default(),
             });
@@ -511,31 +739,21 @@ ui_progress("RAM", ram / 100.0, "#818CF8");
     )?;
 
     // 5. .pgpack
-    let pack_manifest = PackageManifest {
-        kind: PackageKind::Pack,
-        id: "core.creator-desk".to_string(),
-        name: "Creator Desk Preset".to_string(),
-        version: "1.0.0".to_string(),
-        author: LEAD_DEVELOPER.to_string(),
-        description: "All-in-one suite preset bundling Obsidian Sky, Aurora Mesh, and System Pulse"
-            .to_string(),
-        license: "MIT".to_string(),
-        entry: "preset.toml".to_string(),
-        preview: None,
-        min_parget_version: Some("0.1.0".to_string()),
-        capabilities: vec![Capability::ReadSensors, Capability::AudioFft],
-        settings: vec![],
-        tags: vec!["bundle".to_string(), "preset".to_string()],
-    };
-    let mut pack_files = BTreeMap::new();
-    pack_files.insert(
-        "preset.toml".to_string(),
-        toml::to_string_pretty(&PargetConfig::default())?.into_bytes(),
-    );
-    build_package(
+    let cfg = PargetConfig::default();
+    let skin_toml = toml::to_string_pretty(&SkinLayout::core_system_pulse())?;
+    export_suite_pack(
         &out_dir.join("creator-desk.pgpack"),
-        &pack_manifest,
-        &pack_files,
+        &SuiteBundle {
+            id: "core.creator-desk",
+            name: "Creator Desk Preset",
+            version: "1.0.0",
+            author: LEAD_DEVELOPER,
+            description: "All-in-one suite preset bundling Obsidian Sky, Aurora Mesh, and System Pulse",
+            config: &cfg,
+            skin_toml: Some(&skin_toml),
+            shader_wgsl: Some(DEFAULT_AURORA_WGSL),
+            tags: vec!["bundle".to_string(), "preset".to_string()],
+        },
     )?;
 
     Ok(())

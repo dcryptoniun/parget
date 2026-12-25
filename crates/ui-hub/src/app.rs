@@ -6,17 +6,18 @@ use data_engine::{
     AudioSpectrumAnalyzer, MeasureRegistry, SensorCollector, eval_expression, generate_demo_samples,
 };
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Pos2, RichText, ScrollArea, Stroke, Vec2};
-use module_dock::{DockController, TaskbarContext};
+use module_dock::{DockController, TaskbarContext, TopBarLayout};
 use module_island::{IslandController, IslandModule, IslandNotification, IslandState};
 use module_lockscreen::{LockscreenOverlayContent, render_lockscreen_wallpaper};
 use module_widgets::{
-    MeterKind, SkinLayout, WidgetInstance, detect_alignment_guides, snap_to_grid,
+    MeterKind, SkinLayout, WidgetInstance, WidgetPreset, WidgetStudio, detect_alignment_guides,
+    snap_to_grid,
 };
 use parget_core::{
     APP_NAME, Capability, DockMode, IslandMode, LEAD_DEVELOPER, Localizer, MSIX_IDENTITY,
-    MultiMonitorMode, PACKAGE_ID, PALETTE_HOTKEY, PackageKind, PackageManifest, PargetConfig,
-    RegistryIndex, RegistryQuery, STUDIO_NAME, SurfaceMaterial, ThemeConfig, UiMode, UpdateChannel,
-    ValidationReport, extract_package, validate_package,
+    MultiMonitorMode, PACKAGE_ID, PALETTE_HOTKEY, PackageKind, PackageManifest, PaletteAction,
+    PaletteEngine, PargetConfig, RegistryIndex, RegistryQuery, STUDIO_NAME, SurfaceMaterial,
+    ThemeConfig, UiMode, UpdateChannel, ValidationReport, extract_package, validate_package,
 };
 use plugin_host::{
     CapabilityGrantSet, LoadedPlugin, PluginHost, PluginOutput, PluginRuntime, UiNode,
@@ -24,7 +25,7 @@ use plugin_host::{
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-use worker_wallpaper::RendererBackend;
+use worker_wallpaper::{BUILTIN_SHADERS, RendererBackend};
 
 /// Sidebar navigation tabs in Parget Control Hub.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,7 +97,10 @@ pub struct PargetHubApp {
     measures: MeasureRegistry,
     island: IslandController,
     dock: DockController,
-    skin: SkinLayout,
+    top_bar: TopBarLayout,
+    studio: WidgetStudio,
+    palette_engine: PaletteEngine,
+    active_shader_preset: String,
     selected_widget_id: Option<String>,
     plugin_host: PluginHost,
     plugin_outputs: Vec<PluginOutput>,
@@ -182,10 +186,15 @@ impl PargetHubApp {
                     is_playing: true,
                     dominant_color_hex: "#38BDF8".to_string(),
                 },
+                recycle_bin: win_bridge::query_recycle_bin().unwrap_or_default(),
+                weather: None,
             },
             island,
             dock: DockController::default(),
-            skin: SkinLayout::core_system_pulse(),
+            top_bar: TopBarLayout::default(),
+            studio: WidgetStudio::new(SkinLayout::core_system_pulse()),
+            palette_engine: PaletteEngine::with_defaults(),
+            active_shader_preset: "aurora-mesh".to_string(),
             selected_widget_id: Some("vitals-card".to_string()),
             plugin_host,
             plugin_outputs,
@@ -596,10 +605,22 @@ impl PargetHubApp {
                 ui.label("Quick Note:");
                 ui.text_edit_multiline(&mut self.island.quick_note);
                 ui.label(format!(
-                    "Clipboard entries: {}  |  Shelf items: {}",
+                    "Notifications: {}  |  Clipboard: {}  |  Shelf: {}",
+                    self.island.notifications.len(),
                     self.island.clipboard_history.len(),
                     self.island.file_shelf.len()
                 ));
+                ui.horizontal(|ui| {
+                    if ui.button("Clear Notifs").clicked() {
+                        self.island.clear_notifications();
+                    }
+                    if ui.button("Clear Clipboard").clicked() {
+                        self.island.clear_clipboard();
+                    }
+                    if ui.button("Clear Shelf").clicked() {
+                        self.island.clear_shelf();
+                    }
+                });
             });
         });
     }
@@ -698,12 +719,58 @@ impl PargetHubApp {
             ui.label(format!(
                 "Resolved desktop material (TranslucentTB parity): {mat:?}"
             ));
+            if ui.button("Apply Taskbar Accent Now").clicked() {
+                match self
+                    .dock
+                    .apply_translucent_taskbar(&self.config.dock, &TaskbarContext::default())
+                {
+                    Ok(a) => self.status_toast = Some(format!("Applied accent {:?}", a.state)),
+                    Err(e) => self.status_toast = Some(format!("Accent error: {e}")),
+                }
+            }
+            ui.separator();
+            ui.label(format!(
+                "Top Bar Slots  L: [{}]  C: [{}]  R: [{}]",
+                self.top_bar.left.join(", "),
+                self.top_bar.center.join(", "),
+                self.top_bar.right.join(", "),
+            ));
         });
     }
 
     fn view_widgets(&mut self, ui: &mut egui::Ui) {
         let accent = self.accent();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(self.studio.can_undo(), egui::Button::new("Undo"))
+                .clicked()
+            {
+                self.studio.undo();
+            }
+            if ui
+                .add_enabled(self.studio.can_redo(), egui::Button::new("Redo"))
+                .clicked()
+            {
+                self.studio.redo();
+            }
+            ui.separator();
+            if ui.button("+ Clock").clicked() {
+                self.selected_widget_id = Some(self.studio.add_preset(WidgetPreset::Clock));
+            }
+            if ui.button("+ Vitals").clicked() {
+                self.selected_widget_id = Some(self.studio.add_preset(WidgetPreset::SystemVitals));
+            }
+            if ui.button("+ FFT").clicked() {
+                self.selected_widget_id = Some(self.studio.add_preset(WidgetPreset::AudioSpectrum));
+            }
+            if ui.button("+ Net").clicked() {
+                self.selected_widget_id = Some(self.studio.add_preset(WidgetPreset::NetworkSpeed));
+            }
+            if ui.button("+ Battery").clicked() {
+                self.selected_widget_id = Some(self.studio.add_preset(WidgetPreset::BatteryCard));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.config.widgets.snap_to_grid, "Snap to Grid");
             ui.add(egui::Slider::new(&mut self.config.widgets.grid_size, 8.0..=32.0).text("Grid"));
             ui.checkbox(
@@ -711,12 +778,34 @@ impl PargetHubApp {
                 "Win+D Survival",
             );
             ui.checkbox(&mut self.config.widgets.lock_all, "Click-through Lock");
+            if let Some(sel_id) = self.selected_widget_id.clone() {
+                if ui.button("Duplicate").clicked() {
+                    self.selected_widget_id = self.studio.duplicate(&sel_id);
+                }
+                if ui.button("Lock/Unlock").clicked() {
+                    self.studio.toggle_lock(&sel_id);
+                }
+                if ui.button("Forward").clicked() {
+                    self.studio.bring_forward(&sel_id);
+                }
+                if ui.button("Backward").clicked() {
+                    self.studio.send_backward(&sel_id);
+                }
+                if ui.button("Delete").clicked() {
+                    self.studio.delete(&sel_id);
+                    self.selected_widget_id = None;
+                }
+            }
             if ui.button("Export .pgskin").clicked() {
                 let out = PargetConfig::default_data_dir()
                     .join("exports")
                     .join("studio-export.pgskin");
-                match module_widgets::export_pgskin(&out, "custom.studio-skin", "1.0.0", &self.skin)
-                {
+                match module_widgets::export_pgskin(
+                    &out,
+                    "custom.studio-skin",
+                    "1.0.0",
+                    &self.studio.layout,
+                ) {
                     Ok(()) => self.status_toast = Some(format!("Exported {}", out.display())),
                     Err(e) => self.status_toast = Some(format!("Export error: {e}")),
                 }
@@ -724,7 +813,7 @@ impl PargetHubApp {
         });
 
         let (canvas_rect, _) =
-            ui.allocate_exact_size(Vec2::new(620.0, 380.0), egui::Sense::hover());
+            ui.allocate_exact_size(Vec2::new(640.0, 400.0), egui::Sense::hover());
         ui.painter().rect_filled(
             canvas_rect,
             CornerRadius::same(14),
@@ -740,7 +829,7 @@ impl PargetHubApp {
         let guides = self
             .selected_widget_id
             .as_deref()
-            .map(|id| detect_alignment_guides(&self.skin.widgets, id, 4.0))
+            .map(|id| detect_alignment_guides(&self.studio.layout.widgets, id, 4.0))
             .unwrap_or_default();
         for g in guides {
             if g.vertical {
@@ -767,7 +856,7 @@ impl PargetHubApp {
         let snap_on = self.config.widgets.snap_to_grid;
         let grid = self.config.widgets.grid_size;
         let mut clicked_id = None;
-        for w in &mut self.skin.widgets {
+        for w in &mut self.studio.layout.widgets {
             if !w.visible {
                 continue;
             }
@@ -803,14 +892,19 @@ impl PargetHubApp {
                 ),
                 egui::StrokeKind::Inside,
             );
+            let title = if w.locked {
+                format!("{} [locked]", w.title)
+            } else {
+                w.title.clone()
+            };
             ui.painter().text(
                 rect.min + Vec2::new(12.0, 12.0),
                 egui::Align2::LEFT_TOP,
-                &w.title,
+                title,
                 egui::FontId::proportional(13.0),
                 Color32::WHITE,
             );
-            draw_widget_meters(ui, rect, w, &self.measures, accent);
+            draw_widget_meters(ui, rect, w, &self.measures, &self.sensors, accent);
         }
         if let Some(id) = clicked_id {
             self.selected_widget_id = Some(id);
@@ -820,7 +914,18 @@ impl PargetHubApp {
     fn view_wallpapers(&mut self, ui: &mut egui::Ui) {
         let accent = self.accent();
         card_frame(ui, |ui| {
-            ui.heading("Aurora Mesh Live Shader Preview");
+            ui.heading("Built-in WGSL Shader Library (5 Presets)");
+            ui.horizontal_wrapped(|ui| {
+                for s in BUILTIN_SHADERS {
+                    if ui
+                        .selectable_label(self.active_shader_preset == s.id, s.name)
+                        .clicked()
+                    {
+                        self.active_shader_preset = s.id.to_string();
+                        self.config.wallpaper.active_wallpaper = Some(format!("core.{}", s.id));
+                    }
+                }
+            });
             let (rect, resp) =
                 ui.allocate_exact_size(Vec2::new(560.0, 200.0), egui::Sense::hover());
             if let Some(pos) = resp.hover_pos() {
@@ -1241,36 +1346,85 @@ impl PargetHubApp {
         if !self.palette_open {
             return;
         }
+        let mut close_palette = false;
+        let mut chosen_action: Option<PaletteAction> = None;
         egui::Window::new(self.localizer.t("action-open-palette"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 90.0))
             .show(ctx, |ui| {
-                ui.set_width(420.0);
+                ui.set_width(440.0);
                 ui.text_edit_singleline(&mut self.palette_query);
-                let q = self.palette_query.trim();
+                let q = self.palette_query.trim().to_string();
                 if !q.is_empty()
-                    && let Ok(val) = eval_expression(q, &HashMap::new())
+                    && let Ok(val) = eval_expression(&q, &HashMap::new())
                 {
                     ui.colored_label(self.accent(), format!("= {val}"));
                 }
                 ui.separator();
-                if ui.button("Load Profile: Gaming").clicked() {
-                    let _ = self.config.apply_profile("gaming");
-                    self.palette_open = false;
+                for item in self.palette_engine.search(&q, 7) {
+                    if ui
+                        .button(format!("{}  —  {}", item.title, item.subtitle))
+                        .clicked()
+                    {
+                        chosen_action = Some(item.action);
+                        close_palette = true;
+                    }
                 }
-                if ui.button("Load Profile: OLED Night").clicked() {
-                    let _ = self.config.apply_profile("oled-night");
-                    self.palette_open = false;
-                }
-                if ui.button("Restore Stock Taskbar").clicked() {
-                    let _ = self.dock.panic_restore();
-                    self.palette_open = false;
-                }
+                ui.separator();
                 if ui.button("Close").clicked() {
-                    self.palette_open = false;
+                    close_palette = true;
                 }
             });
+
+        if let Some(action) = chosen_action {
+            match action {
+                PaletteAction::LoadProfile { id } => {
+                    if self.config.apply_profile(&id).is_ok() {
+                        apply_theme(
+                            ctx,
+                            &self.config.theme,
+                            self.config.accessibility.high_contrast,
+                        );
+                        self.status_toast = Some(format!("Activated profile '{id}'"));
+                    }
+                }
+                PaletteAction::ToggleWallpaper => {
+                    self.config.wallpaper.enabled = !self.config.wallpaper.enabled;
+                }
+                PaletteAction::RestoreTaskbar => {
+                    let _ = self.dock.panic_restore();
+                    self.status_toast = Some("Stock Windows taskbar restored.".to_string());
+                }
+                PaletteAction::LockWorkstation => {
+                    let _ = win_bridge::lock_workstation();
+                }
+                PaletteAction::ToggleReduceMotion => {
+                    self.config.accessibility.reduce_motion =
+                        !self.config.accessibility.reduce_motion;
+                }
+                PaletteAction::OpenTab { tab } => {
+                    self.tab = match tab.as_str() {
+                        "widgets" => NavTab::Widgets,
+                        "wallpapers" => NavTab::Wallpapers,
+                        "store" => NavTab::Store,
+                        _ => NavTab::Overview,
+                    };
+                }
+                PaletteAction::LaunchApp { command } => {
+                    self.status_toast = Some(format!("Launch requested: {command}"));
+                }
+                PaletteAction::OpenUrl { url } => {
+                    self.status_toast = Some(format!("Web search: {url}"));
+                }
+                PaletteAction::CopyResult { value } => {
+                    self.status_toast = Some(format!("Result: {value}"));
+                }
+            }
+        }
+        if close_palette {
+            self.palette_open = false;
+        }
     }
 
     fn render_installer_modal(&mut self, ctx: &egui::Context) {
@@ -1418,6 +1572,7 @@ fn draw_widget_meters(
     rect: egui::Rect,
     widget: &WidgetInstance,
     measures: &MeasureRegistry,
+    sensors: &SensorCollector,
     accent: Color32,
 ) {
     let mut y = rect.min.y + 36.0;
@@ -1442,8 +1597,42 @@ fn draw_widget_meters(
                 label,
                 measure,
                 accent_hex,
+            } => {
+                let val = measures.evaluate(measure);
+                let col = hex_color(accent_hex, accent);
+                let frac = (val.numeric / 100.0).clamp(0.0, 1.0) as f32;
+                let radius = 16.0_f32;
+                let center = Pos2::new(rect.min.x + 28.0, y + 18.0);
+                // Background ring track.
+                ui.painter().circle_stroke(
+                    center,
+                    radius,
+                    Stroke::new(3.5, Color32::from_rgb(16, 22, 36)),
+                );
+                // Active arc polyline (24 segments from -90 deg clockwise).
+                let segs = 24usize;
+                let active_segs = ((segs as f32 * frac).round() as usize).max(1);
+                let mut pts = Vec::with_capacity(active_segs + 1);
+                for i in 0..=active_segs {
+                    let a = -std::f32::consts::FRAC_PI_2
+                        + (i as f32 / segs as f32) * std::f32::consts::TAU;
+                    pts.push(Pos2::new(
+                        center.x + a.cos() * radius,
+                        center.y + a.sin() * radius,
+                    ));
+                }
+                ui.painter()
+                    .add(egui::Shape::line(pts, Stroke::new(3.5, col)));
+                ui.painter().text(
+                    Pos2::new(rect.min.x + 56.0, y + 11.0),
+                    egui::Align2::LEFT_TOP,
+                    format!("{label}: {}", val.formatted),
+                    egui::FontId::proportional(12.5),
+                    Color32::from_rgb(226, 232, 240),
+                );
+                y += 42.0;
             }
-            | MeterKind::BarGraph {
+            MeterKind::BarGraph {
                 label,
                 measure,
                 accent_hex,
@@ -1473,6 +1662,39 @@ fn draw_widget_meters(
                 ui.painter()
                     .rect_filled(fill_rect, CornerRadius::same(4), col);
                 y += 34.0;
+            }
+            MeterKind::Histogram { series, accent_hex } => {
+                let col = hex_color(accent_hex, accent);
+                let samples = if series == "mem" {
+                    sensors.mem_history()
+                } else {
+                    sensors.cpu_history()
+                };
+                let hist_w = (rect.width() - 24.0).max(32.0);
+                let hist_h = (rect.max.y - y - 10.0).clamp(18.0, 48.0);
+                let hist_rect = egui::Rect::from_min_size(
+                    Pos2::new(rect.min.x + 12.0, y),
+                    Vec2::new(hist_w, hist_h),
+                );
+                ui.painter().rect_filled(
+                    hist_rect,
+                    CornerRadius::same(6),
+                    Color32::from_rgb(12, 16, 28),
+                );
+                if samples.len() >= 2 {
+                    let pts: Vec<Pos2> = samples
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &v)| {
+                            let fx = i as f32 / (samples.len() - 1) as f32;
+                            let fy = 1.0 - (v / 100.0).clamp(0.0, 1.0);
+                            Pos2::new(hist_rect.min.x + fx * hist_w, hist_rect.min.y + fy * hist_h)
+                        })
+                        .collect();
+                    ui.painter()
+                        .add(egui::Shape::line(pts, Stroke::new(1.8, col)));
+                }
+                y += hist_h + 8.0;
             }
             MeterKind::AudioBars {
                 band_count,
