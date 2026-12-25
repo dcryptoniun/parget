@@ -313,6 +313,105 @@ impl Default for WidgetConfig {
     }
 }
 
+/// GPU adapter preference for hybrid laptops (keeps discrete GPU idle at 0% by default).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum GpuPreference {
+    /// Prefer integrated GPU to save battery and keep discrete GPUs idle on hybrid laptops.
+    #[default]
+    Integrated,
+    /// Let the runtime pick any available hardware adapter.
+    Auto,
+    /// Prefer high-performance discrete GPU.
+    Discrete,
+}
+
+/// Wallpaper scaling/alignment mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WallpaperFit {
+    /// Scale proportionally to fill the monitor, cropping overflow.
+    #[default]
+    Fill,
+    /// Scale proportionally to fit inside the monitor with letterboxing.
+    Fit,
+    /// Stretch non-uniformly to cover the monitor.
+    Stretch,
+    /// Keep native resolution centered.
+    Center,
+    /// Repeat seamlessly across the monitor.
+    Tile,
+}
+
+/// Per-wallpaper color, orientation, and fit adjustments.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WallpaperAdjustments {
+    /// Brightness multiplier (`0.2..=2.0`, `1.0` = unchanged).
+    pub brightness: f32,
+    /// Contrast multiplier (`0.2..=2.0`, `1.0` = unchanged).
+    pub contrast: f32,
+    /// Saturation multiplier (`0.0..=2.5`, `1.0` = unchanged, `0.0` = monochrome).
+    pub saturation: f32,
+    /// Hue shift in degrees (`-180.0..=180.0`).
+    pub hue_shift_deg: f32,
+    /// Mirror wallpaper horizontally.
+    pub flip_horizontal: bool,
+    /// Mirror wallpaper vertically.
+    pub flip_vertical: bool,
+    /// Alignment / fit mode.
+    pub fit: WallpaperFit,
+}
+
+impl Default for WallpaperAdjustments {
+    fn default() -> Self {
+        Self {
+            brightness: 1.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            hue_shift_deg: 0.0,
+            flip_horizontal: false,
+            flip_vertical: false,
+            fit: WallpaperFit::Fill,
+        }
+    }
+}
+
+/// Timed wallpaper rotation playlist configuration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WallpaperPlaylist {
+    /// Display name for the playlist.
+    pub name: String,
+    /// Ordered shader IDs or `.pgwall` paths.
+    pub items: Vec<String>,
+    /// Seconds between automatic wallpaper switches.
+    pub interval_secs: u32,
+    /// Shuffle rotation order deterministically.
+    pub shuffle: bool,
+    /// Enable automatic timed advancement.
+    pub enabled: bool,
+}
+
+impl Default for WallpaperPlaylist {
+    fn default() -> Self {
+        Self {
+            name: "Desk Rotation".to_string(),
+            items: vec![
+                "aurora-mesh".to_string(),
+                "basalt-waves".to_string(),
+                "liquid-glass".to_string(),
+                "audio-horizon".to_string(),
+                "monolith-stars".to_string(),
+                "now-playing".to_string(),
+            ],
+            interval_secs: 300,
+            shuffle: false,
+            enabled: false,
+        }
+    }
+}
+
 /// Smart pause and power rules for Live Wallpaper (Lively parity+).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -329,6 +428,8 @@ pub struct SmartPauseRules {
     pub pause_on_battery_saver: bool,
     /// Pause inside Remote Desktop (RDP) sessions.
     pub pause_on_rdp: bool,
+    /// Pause wallpaper audio/animation when another application is actively playing audio.
+    pub pause_on_other_audio: bool,
     /// Process names (case-insensitive) that force pause.
     pub excluded_processes: Vec<String>,
     /// Pause if GPU utilization exceeds this percentage (0 = disabled).
@@ -344,6 +445,7 @@ impl Default for SmartPauseRules {
             pause_on_battery: true,
             pause_on_battery_saver: true,
             pause_on_rdp: true,
+            pause_on_other_audio: false,
             excluded_processes: vec![
                 "blender.exe".to_string(),
                 "adobe premiere pro.exe".to_string(),
@@ -361,6 +463,8 @@ pub struct WallpaperConfig {
     pub enabled: bool,
     /// Multi-monitor display mode.
     pub monitor_mode: MultiMonitorMode,
+    /// Hybrid-laptop GPU adapter selection preference.
+    pub gpu_preference: GpuPreference,
     /// Default wallpaper bundle ID or path.
     pub active_wallpaper: Option<String>,
     /// Per-monitor wallpaper overrides (monitor ID -> bundle ID/path).
@@ -375,6 +479,12 @@ pub struct WallpaperConfig {
     pub audio_volume: f32,
     /// Automatic GPU-to-CPU software fallback when GPU queues saturate.
     pub auto_software_fallback: bool,
+    /// Adapt Control Hub accent color dynamically from the active Now Playing track.
+    pub match_media_accent: bool,
+    /// Per-wallpaper color, flip, and alignment adjustments.
+    pub adjustments: WallpaperAdjustments,
+    /// Timed playlist rotation settings.
+    pub playlist: WallpaperPlaylist,
     /// Smart pause and power rules.
     pub smart_pause: SmartPauseRules,
 }
@@ -384,6 +494,7 @@ impl Default for WallpaperConfig {
         Self {
             enabled: true,
             monitor_mode: MultiMonitorMode::Independent,
+            gpu_preference: GpuPreference::Integrated,
             active_wallpaper: Some("core.aurora-mesh".to_string()),
             monitor_assignments: BTreeMap::new(),
             target_fps: 60,
@@ -391,6 +502,9 @@ impl Default for WallpaperConfig {
             mute_audio: true,
             audio_volume: 0.5,
             auto_software_fallback: true,
+            match_media_accent: false,
+            adjustments: WallpaperAdjustments::default(),
+            playlist: WallpaperPlaylist::default(),
             smart_pause: SmartPauseRules::default(),
         }
     }

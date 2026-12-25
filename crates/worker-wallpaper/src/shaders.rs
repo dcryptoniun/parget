@@ -155,6 +155,31 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 }
 "#,
     },
+    BuiltinShader {
+        id: "now-playing",
+        name: "Now Playing Halo",
+        description: "Ambient media-reactive halo with calm center visualizer and progress bar.",
+        wgsl: r#"
+@fragment
+fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let uv = pos.xy / max(u.resolution, vec2<f32>(1.0));
+    let aspect = u.resolution.x / max(u.resolution.y, 1.0);
+    let p = vec2<f32>((uv.x - 0.5) * aspect, uv.y - 0.46);
+    let halo = exp(-length(p) * 2.2) * (0.36 + u.bass * 0.28);
+    let ring = exp(-abs(length(p) - (0.28 + u.mid * 0.04)) * 38.0) * 0.22;
+    let bar_zone = step(0.24, uv.x) * step(uv.x, 0.76);
+    let bx = floor((uv.x - 0.24) * 56.0);
+    let cx = fract((uv.x - 0.24) * 56.0);
+    let mask = smoothstep(0.22, 0.30, cx) * (1.0 - smoothstep(0.70, 0.78, cx)) * bar_zone;
+    let amp = 0.01 + (0.045 + u.bass * 0.06) * abs(sin(bx * 1.4 + u.time * 2.2));
+    let bars = step(abs(uv.y - 0.74), amp) * mask * 0.85;
+    let bg = vec3<f32>(0.032, 0.038, 0.056);
+    let glow = vec3<f32>(0.24, 0.62, 0.90) * halo + vec3<f32>(0.52, 0.56, 0.96) * ring;
+    let bar_col = vec3<f32>(0.76, 0.92, 0.99) * bars;
+    return vec4<f32>(clamp(bg + glow + bar_col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+"#,
+    },
 ];
 
 /// Looks up a built-in shader preset by ID.
@@ -309,6 +334,49 @@ pub fn render_shader_cpu_image(
                     0.026 + 0.044 * vig + tb * bright,
                 )
             }
+            "now-playing" => {
+                let dx = (ux - 0.5) * aspect;
+                let dy = uy - 0.44;
+                let dist = dx.hypot(dy);
+                let halo = (-(dist * 2.3)).exp() * (0.36 + u.bass * 0.28);
+                let ring = (-((dist - (0.28 + u.mid * 0.035)).abs() * 36.0)).exp() * 0.24;
+                let in_bar_zone = (0.22..=0.78).contains(&ux);
+                let bar_val = if in_bar_zone {
+                    let scaled = (ux - 0.22) * 56.0;
+                    let bid = scaled.floor();
+                    let cx = scaled.fract();
+                    let mask = if (0.22..=0.78).contains(&cx) {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    let amp =
+                        0.012 + (0.045 + u.bass * 0.055) * (bid * 1.4 + u.time * 2.2).sin().abs();
+                    if (uy - 0.74).abs() <= amp {
+                        mask * 0.85
+                    } else {
+                        0.0
+                    }
+                } else {
+                    0.0
+                };
+                // Subtle progress hairline along y = 0.84.
+                let progress = (u.time * 0.04).fract();
+                let track = if (uy - 0.84).abs() < 0.004 && (0.26..=0.74).contains(&ux) {
+                    if ux <= 0.26 + 0.48 * progress {
+                        0.85
+                    } else {
+                        0.18
+                    }
+                } else {
+                    0.0
+                };
+                (
+                    0.030 + 0.24 * halo + 0.52 * ring + 0.74 * bar_val + 0.72 * track,
+                    0.036 + 0.62 * halo + 0.56 * ring + 0.90 * bar_val + 0.88 * track,
+                    0.054 + 0.90 * halo + 0.96 * ring + 0.99 * bar_val + 0.98 * track,
+                )
+            }
             _ => {
                 // aurora-mesh
                 let wave = (ux * TAU + u.time * 0.8 + u.mouse[0] * 2.0).sin() * 0.16;
@@ -336,7 +404,7 @@ mod tests {
 
     #[test]
     fn all_builtin_shaders_validate_and_render_cpu() {
-        assert_eq!(BUILTIN_SHADERS.len(), 5);
+        assert_eq!(BUILTIN_SHADERS.len(), 6);
         let u = ShaderUniforms::new(64.0, 64.0, 0.5, 0.5, 1.0, None);
         for s in BUILTIN_SHADERS {
             let full = full_wgsl_source(s);
