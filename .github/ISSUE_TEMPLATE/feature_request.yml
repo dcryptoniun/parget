@@ -1,0 +1,15 @@
+name: Feature Request
+description: Propose a new feature for Parget
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature Summary
+      description: Describe the feature and how it fits Parget's native Rust, zero-WebView philosophy.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered

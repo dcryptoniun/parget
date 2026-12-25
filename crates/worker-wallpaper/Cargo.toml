@@ -1,0 +1,31 @@
+[package]
+name = "worker-wallpaper"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Isolated wgpu wallpaper engine supporting WGSL shaders, video metadata, 2.5D depth parallax, smart pause rules, and CPU fallback."
+
+[lints]
+workspace = true
+
+[dependencies]
+parget-core.workspace = true
+win-bridge.workspace = true
+anim-engine.workspace = true
+data-engine.workspace = true
+wgpu.workspace = true
+bytemuck.workspace = true
+pollster.workspace = true
+image.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

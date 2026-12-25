@@ -1,0 +1,19 @@
+[package]
+name = "module-dock"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Glass Dock, Modern Taskbar, Top Status Bar (YASB-style), TranslucentTB context materials, and RAII taskbar safety."
+
+[lints]
+workspace = true
+
+[dependencies]
+parget-core.workspace = true
+win-bridge.workspace = true
+anim-engine.workspace = true
+data-engine.workspace = true
+serde.workspace = true

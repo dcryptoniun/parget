@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="Parget"
+    Manufacturer="GerStudio"
+    Version="0.1.0"
+    UpgradeCode="6F1B4A8E-2D9C-4E7A-8B3F-1C5E9A2D4F60"
+    Scope="perUser">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Parget is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="mayank.parget">
+        <Component Id="MainBinaries" Guid="A93B2C1D-4E5F-4A6B-8C7D-9E0F1A2B3C4D">
+          <File Id="PargetHubExe" Source="$(var.BinDir)\parget-hub.exe" KeyPath="yes" />
+          <File Id="PargetCliExe" Source="$(var.BinDir)\parget.exe" />
+          <File Id="WorkerWallpaperExe" Source="$(var.BinDir)\worker-wallpaper.exe" />
+          <File Id="PargetSaverScr" Source="$(var.BinDir)\parget-saver.scr" />
+
+          <!-- .pg* Explorer File Associations (ProgID: mayank.parget.*) -->
+          <ProgId Id="mayank.parget.pgskin" Description="Parget Widget Skin Pack">
+            <Extension Id="pgskin" ContentType="application/vnd.mayank.parget.skin+zip">
+              <Verb Id="open" Command="Install with Parget" TargetFile="PargetHubExe" Argument='--install "%1"' />
+            </Extension>
+          </ProgId>
+          <ProgId Id="mayank.parget.pgwall" Description="Parget Live Wallpaper Bundle">
+            <Extension Id="pgwall" ContentType="application/vnd.mayank.parget.wallpaper+zip">
+              <Verb Id="open" Command="Install with Parget" TargetFile="PargetHubExe" Argument='--install "%1"' />
+            </Extension>
+          </ProgId>
+          <ProgId Id="mayank.parget.pgtheme" Description="Parget Theme">
+            <Extension Id="pgtheme" ContentType="application/vnd.mayank.parget.theme+zip">
+              <Verb Id="open" Command="Install with Parget" TargetFile="PargetHubExe" Argument='--install "%1"' />
+            </Extension>
+          </ProgId>
+          <ProgId Id="mayank.parget.pgplug" Description="Parget Sandboxed Plugin">
+            <Extension Id="pgplug" ContentType="application/vnd.mayank.parget.plugin+zip">
+              <Verb Id="open" Command="Install with Parget" TargetFile="PargetHubExe" Argument='--install "%1"' />
+            </Extension>
+          </ProgId>
+          <ProgId Id="mayank.parget.pgpack" Description="Parget All-in-One Suite Pack">
+            <Extension Id="pgpack" ContentType="application/vnd.mayank.parget.pack+zip">
+              <Verb Id="open" Command="Install with Parget" TargetFile="PargetHubExe" Argument='--install "%1"' />
+            </Extension>
+          </ProgId>
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="ProductFeature" Title="Parget" Level="1">
+      <ComponentRef Id="MainBinaries" />
+    </Feature>
+  </Package>
+</Wix>

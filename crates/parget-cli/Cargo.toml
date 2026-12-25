@@ -1,0 +1,32 @@
+[package]
+name = "parget-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "CLI automation, .pg* packaging/validation, sample generation, and diagnostics tool for Parget."
+
+[[bin]]
+name = "parget"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+parget-core.workspace = true
+win-bridge.workspace = true
+anim-engine.workspace = true
+data-engine.workspace = true
+plugin-host.workspace = true
+module-widgets.workspace = true
+module-lockscreen.workspace = true
+worker-wallpaper.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+ed25519-dalek.workspace = true
+hex.workspace = true
+rand.workspace = true

@@ -1,0 +1,22 @@
+[package]
+name = "worker-screensaver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Native Windows screensaver binary (parget-saver.scr) powered by module-lockscreen and worker-wallpaper."
+
+[[bin]]
+name = "parget-saver"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+parget-core.workspace = true
+module-lockscreen.workspace = true
+worker-wallpaper.workspace = true
+serde_json.workspace = true

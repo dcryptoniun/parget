@@ -1,0 +1,23 @@
+[package]
+name = "data-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Rainmeter-style Measures engine: hardware sensors, WASAPI/FFT audio spectrum, NowPlaying media, math expressions, and GlazeWM/Komorebi IPC."
+
+[lints]
+workspace = true
+
+[dependencies]
+parget-core.workspace = true
+win-bridge.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+sysinfo.workspace = true
+rustfft.workspace = true
+chrono.workspace = true
+tracing.workspace = true

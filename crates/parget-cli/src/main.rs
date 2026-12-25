@@ -1,0 +1,542 @@
+#![forbid(unsafe_code)]
+//! `parget` command-line interface for automation, `.pg*` packaging, samples, and diagnostics.
+
+use clap::{Parser, Subcommand};
+use data_engine::{AudioSpectrumAnalyzer, SensorCollector, generate_demo_samples};
+use ed25519_dalek::SigningKey;
+use module_lockscreen::{LockscreenOverlayContent, render_lockscreen_wallpaper};
+use module_widgets::{SkinLayout, export_pgskin};
+use parget_core::{
+    APP_NAME, COMMUNITY_REGISTRY_REPO, Capability, LEAD_DEVELOPER, MSIX_IDENTITY, PACKAGE_ID,
+    PALETTE_HOTKEY, PANIC_HOTKEY, PROGID_PREFIX, PackageKind, PackageManifest, PargetConfig,
+    RegistryIndex, RegistryQuery, STUDIO_NAME, SettingSchema, UpdateManifest, build_package,
+    extract_package, inspect_package, sign_manifest, validate_package, verify_manifest_signature,
+};
+use plugin_host::{CapabilityGrantSet, LoadedPlugin, PluginHost, PluginRuntime};
+use rand::rngs::OsRng;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use worker_wallpaper::DEFAULT_AURORA_WGSL;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "parget",
+    version,
+    about = "Parget (com.mayank.parget) — 100% Native Rust desktop customization suite CLI"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Show identity, monitors, power state, and active profile.
+    Status,
+    /// Manage live wallpapers.
+    Wallpaper {
+        #[command(subcommand)]
+        action: WallpaperAction,
+    },
+    /// Manage desktop profiles (Work, Gaming, OLED Night, Battery).
+    Profile {
+        #[command(subcommand)]
+        action: ProfileAction,
+    },
+    /// Inspect, validate, and install `.pg*` bundles.
+    Package {
+        #[command(subcommand)]
+        action: PackageAction,
+    },
+    /// Shorthand for installing a `.pgskin`, `.pgwall`, `.pgtheme`, `.pgplug`, or `.pgpack`.
+    Install {
+        /// Path to the `.pg*` bundle.
+        file: PathBuf,
+    },
+    /// Generate sample `.pg*` packages (all 5 extensions).
+    Samples {
+        #[command(subcommand)]
+        action: SamplesAction,
+    },
+    /// Render a dynamic lockscreen wallpaper PNG.
+    Lockscreen {
+        #[command(subcommand)]
+        action: LockscreenAction,
+    },
+    /// Execute a sandboxed `.pgplug` plugin.
+    Plugin {
+        #[command(subcommand)]
+        action: PluginAction,
+    },
+    /// Browse the Community Registry index.
+    Registry {
+        #[command(subcommand)]
+        action: RegistryAction,
+    },
+    /// Runtime update-manifest Ed25519 keygen, signing, and verification (not CI code-signing).
+    Updater {
+        #[command(subcommand)]
+        action: UpdaterAction,
+    },
+    /// Immediately restore the stock Windows taskbar (`Ctrl+Alt+Shift+R`).
+    PanicRestore,
+    /// Output live hardware sensor, FFT, and backend diagnostics as JSON.
+    Diag,
+}
+
+#[derive(Debug, Subcommand)]
+enum WallpaperAction {
+    /// Set active wallpaper path/ID in config.
+    Set {
+        path: String,
+        #[arg(long)]
+        monitor: Option<usize>,
+    },
+    /// Pause live wallpapers.
+    Pause,
+    /// Resume live wallpapers.
+    Resume,
+}
+
+#[derive(Debug, Subcommand)]
+enum ProfileAction {
+    /// List configured profiles.
+    List,
+    /// Load and persist a named profile.
+    Load { id: String },
+}
+
+#[derive(Debug, Subcommand)]
+enum PackageAction {
+    /// Inspect a `.pg*` archive without extracting.
+    Inspect { file: PathBuf },
+    /// Validate a `.pg*` archive structure, paths, and manifest.
+    Validate { file: PathBuf },
+    /// List `.pg*` ProgID file associations.
+    Associations,
+}
+
+#[derive(Debug, Subcommand)]
+enum SamplesAction {
+    /// Write sample `.pgskin`, `.pgwall`, `.pgtheme`, `.pgplug`, and `.pgpack` archives.
+    Generate { out_dir: PathBuf },
+}
+
+#[derive(Debug, Subcommand)]
+enum LockscreenAction {
+    /// Render a dynamic lockscreen PNG wallpaper.
+    Render {
+        output: PathBuf,
+        #[arg(long, default_value_t = 1920)]
+        width: u32,
+        #[arg(long, default_value_t = 1080)]
+        height: u32,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PluginAction {
+    /// Execute a `.pgplug` package inside the capability-gated sandbox.
+    Run {
+        file: PathBuf,
+        /// Grant read_sensors capability.
+        #[arg(long)]
+        grant_sensors: bool,
+        /// Grant audio_fft capability.
+        #[arg(long)]
+        grant_fft: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum RegistryAction {
+    /// Search the starter Community Registry index.
+    List {
+        #[arg(long)]
+        query: Option<String>,
+        #[arg(long)]
+        kind: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum UpdaterAction {
+    /// Generate an Ed25519 keypair for runtime update manifests.
+    Keygen,
+    /// Sign an `update-manifest.json` file with a hex private key.
+    Sign {
+        manifest: PathBuf,
+        secret_hex: String,
+    },
+    /// Verify an `update-manifest.json` file with a hex public key.
+    Verify {
+        manifest: PathBuf,
+        public_hex: String,
+    },
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let cli = Cli::parse();
+    let cfg_path = PargetConfig::default_config_path();
+    let mut cfg = PargetConfig::load_from_path(&cfg_path).unwrap_or_default();
+
+    match cli.command {
+        Commands::Status => {
+            let status = serde_json::json!({
+                "app": APP_NAME,
+                "studio": STUDIO_NAME,
+                "lead_developer": LEAD_DEVELOPER,
+                "package_id": PACKAGE_ID,
+                "msix_identity": MSIX_IDENTITY,
+                "progid_prefix": PROGID_PREFIX,
+                "registry": COMMUNITY_REGISTRY_REPO,
+                "panic_hotkey": PANIC_HOTKEY,
+                "palette_hotkey": PALETTE_HOTKEY,
+                "active_profile": cfg.active_profile,
+                "safe_mode": win_bridge::is_safe_mode_requested(),
+                "monitors": win_bridge::enumerate_monitors().unwrap_or_default(),
+                "power": win_bridge::query_power_status().ok(),
+                "backend": worker_wallpaper::probe_backend(false, true),
+            });
+            println!("{}", serde_json::to_string_pretty(&status)?);
+        }
+        Commands::Wallpaper { action } => match action {
+            WallpaperAction::Set { path, monitor } => {
+                if let Some(m) = monitor {
+                    cfg.wallpaper
+                        .monitor_assignments
+                        .insert(format!("DISPLAY{m}"), path.clone());
+                } else {
+                    cfg.wallpaper.active_wallpaper = Some(path.clone());
+                }
+                cfg.wallpaper.enabled = true;
+                cfg.save_to_path(&cfg_path)?;
+                println!("Set wallpaper to '{path}' (monitor: {:?})", monitor);
+            }
+            WallpaperAction::Pause => {
+                cfg.wallpaper.enabled = false;
+                cfg.save_to_path(&cfg_path)?;
+                println!("Live wallpaper paused.");
+            }
+            WallpaperAction::Resume => {
+                cfg.wallpaper.enabled = true;
+                cfg.save_to_path(&cfg_path)?;
+                println!("Live wallpaper resumed.");
+            }
+        },
+        Commands::Profile { action } => match action {
+            ProfileAction::List => {
+                for p in &cfg.profiles {
+                    let marker = if p.id == cfg.active_profile { "*" } else { " " };
+                    println!("{marker} {:<12} {} — {}", p.id, p.name, p.description);
+                }
+            }
+            ProfileAction::Load { id } => {
+                let p = cfg.apply_profile(&id)?;
+                cfg.save_to_path(&cfg_path)?;
+                println!("Loaded profile '{}' ({})", p.name, p.id);
+            }
+        },
+        Commands::Package { action } => match action {
+            PackageAction::Inspect { file } => {
+                let info = inspect_package(&file)?;
+                println!("{}", serde_json::to_string_pretty(&info)?);
+            }
+            PackageAction::Validate { file } => {
+                let report = validate_package(&file);
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if !report.valid {
+                    std::process::exit(1);
+                }
+            }
+            PackageAction::Associations => {
+                let specs = win_bridge::pg_file_associations();
+                println!("{}", serde_json::to_string_pretty(&specs)?);
+            }
+        },
+        Commands::Install { file } => {
+            let report = validate_package(&file);
+            if !report.valid {
+                eprintln!("Package validation failed: {:?}", report.errors);
+                std::process::exit(1);
+            }
+            let info = inspect_package(&file)?;
+            let dest = PargetConfig::default_data_dir()
+                .join(info.manifest.kind.extension())
+                .join(&info.manifest.id);
+            extract_package(&file, &dest)?;
+            println!(
+                "Installed {} {} ({}) -> {}",
+                info.manifest.name,
+                info.manifest.version,
+                info.manifest.kind,
+                dest.display()
+            );
+        }
+        Commands::Samples {
+            action: SamplesAction::Generate { out_dir },
+        } => {
+            generate_all_samples(&out_dir)?;
+            println!(
+                "Generated all 5 sample .pg* packages in {}",
+                out_dir.display()
+            );
+        }
+        Commands::Lockscreen {
+            action:
+                LockscreenAction::Render {
+                    output,
+                    width,
+                    height,
+                },
+        } => {
+            render_lockscreen_wallpaper(
+                &output,
+                width,
+                height,
+                &cfg.lockscreen,
+                &LockscreenOverlayContent::default(),
+            )?;
+            println!("Rendered lockscreen wallpaper to {}", output.display());
+        }
+        Commands::Plugin {
+            action:
+                PluginAction::Run {
+                    file,
+                    grant_sensors,
+                    grant_fft,
+                },
+        } => {
+            let tmp = std::env::temp_dir().join("parget_plugin_run");
+            let _ = fs::remove_dir_all(&tmp);
+            let info = extract_package(&file, &tmp)?;
+            let payload = fs::read(tmp.join(&info.manifest.entry))?;
+            let runtime = if info.manifest.entry.ends_with(".rhai") {
+                PluginRuntime::Rhai
+            } else {
+                PluginRuntime::Wasm
+            };
+            let mut grants = CapabilityGrantSet::default();
+            if grant_sensors {
+                grants.grant(Capability::ReadSensors);
+            }
+            if grant_fft {
+                grants.grant(Capability::AudioFft);
+            }
+            let mut host = PluginHost::new();
+            host.register(LoadedPlugin {
+                manifest: info.manifest.clone(),
+                runtime,
+                payload,
+                grants,
+                enabled: true,
+            });
+            let mut collector = SensorCollector::new(8);
+            let snap = collector.refresh().clone();
+            let out = host.execute(&info.manifest.id, &snap, 0.42)?;
+            println!("{}", serde_json::to_string_pretty(&out)?);
+            let _ = fs::remove_dir_all(&tmp);
+        }
+        Commands::Registry {
+            action: RegistryAction::List { query, kind },
+        } => {
+            let index = RegistryIndex::starter_index();
+            let q = RegistryQuery {
+                text: query.unwrap_or_default(),
+                kind: kind.as_deref().and_then(PackageKind::from_extension),
+                ..RegistryQuery::default()
+            };
+            println!("{}", serde_json::to_string_pretty(&index.search(&q))?);
+        }
+        Commands::Updater { action } => match action {
+            UpdaterAction::Keygen => {
+                let key = SigningKey::generate(&mut OsRng);
+                let out = serde_json::json!({
+                    "secret_hex": hex::encode(key.to_bytes()),
+                    "public_hex": hex::encode(key.verifying_key().to_bytes()),
+                });
+                println!("{}", serde_json::to_string_pretty(&out)?);
+            }
+            UpdaterAction::Sign {
+                manifest,
+                secret_hex,
+            } => {
+                let bytes = hex::decode(secret_hex.trim())?;
+                let arr: [u8; 32] = bytes
+                    .try_into()
+                    .map_err(|_| "secret_hex must be 32 bytes (64 hex chars)")?;
+                let key = SigningKey::from_bytes(&arr);
+                let mut m: UpdateManifest = serde_json::from_str(&fs::read_to_string(&manifest)?)?;
+                sign_manifest(&mut m, &key)?;
+                fs::write(&manifest, serde_json::to_string_pretty(&m)?)?;
+                println!("Signed update manifest {}", manifest.display());
+            }
+            UpdaterAction::Verify {
+                manifest,
+                public_hex,
+            } => {
+                let m: UpdateManifest = serde_json::from_str(&fs::read_to_string(&manifest)?)?;
+                verify_manifest_signature(&m, &public_hex)?;
+                println!("Update manifest signature VALID for v{}", m.version);
+            }
+        },
+        Commands::PanicRestore => {
+            win_bridge::restore_stock_taskbar_raw()?;
+            let _ = win_bridge::release_appbar();
+            println!("Stock Windows taskbar restored.");
+        }
+        Commands::Diag => {
+            let mut collector = SensorCollector::new(16);
+            let sensors = collector.refresh().clone();
+            let mut fft = AudioSpectrumAnalyzer::new(512, 16, 48_000.0);
+            let frame = fft.analyze(&generate_demo_samples(512, 0.25, 48_000.0));
+            let diag = serde_json::json!({
+                "package_id": PACKAGE_ID,
+                "msix_identity": MSIX_IDENTITY,
+                "sensors": sensors,
+                "fft_preview": frame,
+                "backend": worker_wallpaper::probe_backend(false, true),
+                "monitors": win_bridge::enumerate_monitors().unwrap_or_default(),
+            });
+            println!("{}", serde_json::to_string_pretty(&diag)?);
+        }
+    }
+
+    Ok(())
+}
+
+fn generate_all_samples(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    fs::create_dir_all(out_dir)?;
+
+    // 1. .pgskin
+    let skin_path = out_dir.join("system-pulse.pgskin");
+    export_pgskin(
+        &skin_path,
+        "core.system-pulse",
+        "1.0.0",
+        &SkinLayout::core_system_pulse(),
+    )?;
+
+    // 2. .pgwall
+    let wall_manifest = PackageManifest {
+        kind: PackageKind::Wall,
+        id: "core.aurora-mesh".to_string(),
+        name: "Aurora Mesh".to_string(),
+        version: "1.0.0".to_string(),
+        author: LEAD_DEVELOPER.to_string(),
+        description: "Audio-reactive WGSL Aurora shader wallpaper".to_string(),
+        license: "MIT".to_string(),
+        entry: "shader.wgsl".to_string(),
+        preview: None,
+        min_parget_version: Some("0.1.0".to_string()),
+        capabilities: vec![Capability::AudioFft],
+        settings: vec![SettingSchema::Slider {
+            key: "speed".to_string(),
+            label: "Flow Speed".to_string(),
+            min: 0.2,
+            max: 3.0,
+            default: 1.0,
+        }],
+        tags: vec!["shader".to_string(), "wgsl".to_string(), "oled".to_string()],
+    };
+    let mut wall_files = BTreeMap::new();
+    wall_files.insert(
+        "shader.wgsl".to_string(),
+        DEFAULT_AURORA_WGSL.as_bytes().to_vec(),
+    );
+    build_package(
+        &out_dir.join("aurora-mesh.pgwall"),
+        &wall_manifest,
+        &wall_files,
+    )?;
+
+    // 3. .pgtheme
+    let theme_cfg = parget_core::ThemeConfig::default();
+    let theme_manifest = PackageManifest {
+        kind: PackageKind::Theme,
+        id: "core.obsidian-sky".to_string(),
+        name: "Obsidian Sky".to_string(),
+        version: "1.0.0".to_string(),
+        author: STUDIO_NAME.to_string(),
+        description: "Default dark Acrylic theme tokens for Parget".to_string(),
+        license: "MIT".to_string(),
+        entry: "theme.toml".to_string(),
+        preview: None,
+        min_parget_version: Some("0.1.0".to_string()),
+        capabilities: vec![],
+        settings: vec![],
+        tags: vec!["dark".to_string(), "acrylic".to_string()],
+    };
+    let mut theme_files = BTreeMap::new();
+    theme_files.insert(
+        "theme.toml".to_string(),
+        toml::to_string_pretty(&theme_cfg)?.into_bytes(),
+    );
+    build_package(
+        &out_dir.join("obsidian-sky.pgtheme"),
+        &theme_manifest,
+        &theme_files,
+    )?;
+
+    // 4. .pgplug
+    let rhai_src = r##"
+let cpu = get_cpu();
+let ram = get_ram();
+ui_badge("Focus Companion", "#38BDF8");
+ui_progress("CPU", cpu / 100.0, "#38BDF8");
+ui_progress("RAM", ram / 100.0, "#818CF8");
+"##;
+    let plug_manifest = PackageManifest {
+        kind: PackageKind::Plug,
+        id: "core.focus-companion".to_string(),
+        name: "Focus Companion".to_string(),
+        version: "1.0.0".to_string(),
+        author: LEAD_DEVELOPER.to_string(),
+        description: "Sandboxed Rhai status plugin".to_string(),
+        license: "MIT".to_string(),
+        entry: "plugin.rhai".to_string(),
+        preview: None,
+        min_parget_version: Some("0.1.0".to_string()),
+        capabilities: vec![Capability::ReadSensors],
+        settings: vec![],
+        tags: vec!["rhai".to_string(), "productivity".to_string()],
+    };
+    let mut plug_files = BTreeMap::new();
+    plug_files.insert("plugin.rhai".to_string(), rhai_src.as_bytes().to_vec());
+    build_package(
+        &out_dir.join("focus-companion.pgplug"),
+        &plug_manifest,
+        &plug_files,
+    )?;
+
+    // 5. .pgpack
+    let pack_manifest = PackageManifest {
+        kind: PackageKind::Pack,
+        id: "core.creator-desk".to_string(),
+        name: "Creator Desk Preset".to_string(),
+        version: "1.0.0".to_string(),
+        author: LEAD_DEVELOPER.to_string(),
+        description: "All-in-one suite preset bundling Obsidian Sky, Aurora Mesh, and System Pulse"
+            .to_string(),
+        license: "MIT".to_string(),
+        entry: "preset.toml".to_string(),
+        preview: None,
+        min_parget_version: Some("0.1.0".to_string()),
+        capabilities: vec![Capability::ReadSensors, Capability::AudioFft],
+        settings: vec![],
+        tags: vec!["bundle".to_string(), "preset".to_string()],
+    };
+    let mut pack_files = BTreeMap::new();
+    pack_files.insert(
+        "preset.toml".to_string(),
+        toml::to_string_pretty(&PargetConfig::default())?.into_bytes(),
+    );
+    build_package(
+        &out_dir.join("creator-desk.pgpack"),
+        &pack_manifest,
+        &pack_files,
+    )?;
+
+    Ok(())
+}

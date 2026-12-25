@@ -1,0 +1,17 @@
+[package]
+name = "module-island"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Dynamic Island state machine, spring morphing, and modules (media, notifications, HUD, clipboard, shelf, pomodoro, notes)."
+
+[lints]
+workspace = true
+
+[dependencies]
+parget-core.workspace = true
+anim-engine.workspace = true
+serde.workspace = true

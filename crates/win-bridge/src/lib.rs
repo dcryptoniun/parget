@@ -1,0 +1,139 @@
+//! Isolated OS integration layer for **Parget**.
+//!
+//! All `unsafe` Win32/WinRT FFI lives strictly in this crate (`windows_impl`),
+//! fulfilling `AGENTS.md` Rule #2. Non-Windows platforms and automated tests run
+//! against the deterministic safe [`fallback_impl`] backend.
+
+pub mod file_assoc;
+pub mod guard;
+pub mod types;
+
+#[cfg(not(target_os = "windows"))]
+pub mod fallback_impl;
+#[cfg(target_os = "windows")]
+pub mod windows_impl;
+
+#[cfg(not(target_os = "windows"))]
+use fallback_impl as platform;
+#[cfg(target_os = "windows")]
+use windows_impl as platform;
+
+pub use file_assoc::{FileAssociationSpec, pg_file_associations};
+pub use guard::{TaskbarGuard, install_panic_restore_hook, is_taskbar_hidden};
+pub use types::{
+    AppBarEdge, DesktopHostMode, ForegroundAppInfo, MonitorInfo, PowerStatus, Rect, WinBridgeError,
+    WinBridgeResult, WorkerParentHandle,
+};
+
+/// Enumerates connected displays and work areas.
+pub fn enumerate_monitors() -> WinBridgeResult<Vec<MonitorInfo>> {
+    platform::enumerate_monitors()
+}
+
+/// Queries system power, battery, saver, and RDP session status.
+pub fn query_power_status() -> WinBridgeResult<PowerStatus> {
+    platform::query_power_status()
+}
+
+/// Queries the currently focused foreground window.
+pub fn query_foreground_app() -> WinBridgeResult<Option<ForegroundAppInfo>> {
+    platform::query_foreground_app()
+}
+
+/// Returns `true` if `Shift` is held at launch (enters Parget Safe Mode).
+#[must_use]
+pub fn is_safe_mode_requested() -> bool {
+    platform::is_safe_mode_requested()
+}
+
+/// Detects Windows 11 24H2+ `WS_EX_NOREDIRECTIONBITMAP` vs legacy `WorkerW` layout
+/// and attaches a wallpaper surface window behind desktop icons.
+pub fn attach_wallpaper_worker() -> WinBridgeResult<WorkerParentHandle> {
+    platform::attach_wallpaper_worker()
+}
+
+/// Reserves desktop screen space (`SHAppBarMessage`) for Dock or Top Bar.
+pub fn reserve_appbar(edge: AppBarEdge, thickness_px: i32) -> WinBridgeResult<Rect> {
+    platform::reserve_appbar(edge, thickness_px)
+}
+
+/// Releases a previously reserved AppBar screen region.
+pub fn release_appbar() -> WinBridgeResult<()> {
+    platform::release_appbar()
+}
+
+/// Returns recommended `Win+D` survival placement metadata for widget hosts.
+#[must_use]
+pub const fn show_desktop_survival_flags() -> types::ShowDesktopFlags {
+    types::ShowDesktopFlags {
+        z_order_bottom: true,
+        suppress_windowposchanging_raise: true,
+        no_activate: true,
+        tool_window: true,
+    }
+}
+
+/// Hides the stock taskbar (`Shell_TrayWnd` / `Shell_SecondaryTrayWnd`) behind an RAII [`TaskbarGuard`].
+pub fn hide_stock_taskbar_guarded() -> WinBridgeResult<TaskbarGuard> {
+    platform::set_stock_taskbar_visible(false)?;
+    Ok(TaskbarGuard::engage(restore_stock_taskbar_raw))
+}
+
+/// Unconditionally restores the stock Windows taskbar (`Shell_TrayWnd` / `Shell_SecondaryTrayWnd`).
+pub fn restore_stock_taskbar_raw() -> WinBridgeResult<()> {
+    platform::set_stock_taskbar_visible(true)
+}
+
+/// Locks the Windows workstation (used when waking from ambient screensaver if enabled).
+pub fn lock_workstation() -> WinBridgeResult<()> {
+    platform::lock_workstation()
+}
+
+/// Updates the native Windows lockscreen wallpaper image via WinRT
+/// (`UserProfilePersonalizationSettings::TrySetLockScreenImageAsync`).
+///
+/// On non-Windows hosts this validates the image path and returns `Ok(false)` cleanly.
+pub fn set_native_lockscreen_image(image_path: &std::path::Path) -> WinBridgeResult<bool> {
+    if !image_path.exists() {
+        return Err(WinBridgeError::InvalidInput(format!(
+            "lockscreen image does not exist: {}",
+            image_path.display()
+        )));
+    }
+    platform::set_native_lockscreen_image(image_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn taskbar_guard_restores_on_drop() {
+        let _ = restore_stock_taskbar_raw();
+        assert!(!is_taskbar_hidden());
+        {
+            let guard = hide_stock_taskbar_guarded().expect("hide guarded");
+            assert!(is_taskbar_hidden());
+            drop(guard);
+        }
+        assert!(!is_taskbar_hidden());
+    }
+
+    #[test]
+    fn monitors_and_power_query_succeed() {
+        let monitors = enumerate_monitors().expect("monitors");
+        assert!(!monitors.is_empty());
+        let power = query_power_status().expect("power");
+        assert!(power.battery_percent.is_none_or(|p| p <= 100));
+    }
+
+    #[test]
+    fn file_associations_use_mayank_parget() {
+        let specs = pg_file_associations();
+        assert_eq!(specs.len(), 5);
+        for spec in specs {
+            assert!(spec.prog_id.starts_with("mayank.parget."));
+            assert!(spec.extension.starts_with(".pg"));
+        }
+    }
+}

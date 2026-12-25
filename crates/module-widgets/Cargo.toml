@@ -1,0 +1,22 @@
+[package]
+name = "module-widgets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Rainmeter-replacement desktop widget engine, Meters, snap-to-grid Widget Studio, and .pgskin import/export."
+
+[lints]
+workspace = true
+
+[dependencies]
+parget-core.workspace = true
+win-bridge.workspace = true
+data-engine.workspace = true
+serde.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,105 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/parget-core",
+    "crates/win-bridge",
+    "crates/anim-engine",
+    "crates/data-engine",
+    "crates/plugin-host",
+    "crates/module-island",
+    "crates/module-dock",
+    "crates/module-widgets",
+    "crates/module-lockscreen",
+    "crates/ui-hub",
+    "crates/worker-wallpaper",
+    "crates/worker-screensaver",
+    "crates/parget-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+authors = ["Mayank Meena <mayank@parget.dev>"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/dcryptoniun/parget"
+
+[workspace.lints.rust]
+missing_docs = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+dbg_macro = "warn"
+todo = "warn"
+
+[workspace.dependencies]
+# Internal crates
+parget-core = { path = "crates/parget-core" }
+win-bridge = { path = "crates/win-bridge" }
+anim-engine = { path = "crates/anim-engine" }
+data-engine = { path = "crates/data-engine" }
+plugin-host = { path = "crates/plugin-host" }
+module-island = { path = "crates/module-island" }
+module-dock = { path = "crates/module-dock" }
+module-widgets = { path = "crates/module-widgets" }
+module-lockscreen = { path = "crates/module-lockscreen" }
+worker-wallpaper = { path = "crates/worker-wallpaper" }
+
+# Serialization & config
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "1.2"
+
+# Error handling & logging
+thiserror = "2.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+# CLI
+clap = { version = "4.6", features = ["derive", "env"] }
+
+# Filesystem, archive, IDs, time
+directories = "6.0"
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs", "time"] }
+chrono = { version = "0.4", features = ["serde"] }
+
+# Crypto & verification (runtime update manifest verification only; no CI code-signing)
+sha2 = "0.10"
+ed25519-dalek = { version = "2.1", features = ["rand_core"] }
+hex = "0.4"
+rand = "0.8"
+
+# Localization (Mozilla Fluent)
+fluent-bundle = "0.16"
+unic-langid = "0.9"
+
+# Data engine: sensors & audio FFT
+sysinfo = "0.40"
+rustfft = "6.4"
+
+# Plugin sandboxing (pure Rust WASM interpreter + Rhai scripting)
+wasmi = "2.0"
+rhai = { version = "1.27", features = ["serde"] }
+
+# Graphics, images & native UI (Zero WebView, Zero Electron)
+wgpu = "31.0"
+egui = "0.38"
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wayland", "wgpu", "x11"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp"] }
+pollster = "0.4"
+bytemuck = { version = "1.23", features = ["derive"] }
+
+# Windows FFI (isolated strictly inside win-bridge)
+windows = "0.61"
+
+# Testing
+tempfile = "3.20"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

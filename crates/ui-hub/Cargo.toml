@@ -1,0 +1,36 @@
+[package]
+name = "ui-hub"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "100% Native Rust Control Hub, Widget Studio, .pg* Installer, Community Registry, and Quick Command Palette for Parget."
+
+[[bin]]
+name = "parget-hub"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+parget-core.workspace = true
+win-bridge.workspace = true
+anim-engine.workspace = true
+data-engine.workspace = true
+plugin-host.workspace = true
+module-island.workspace = true
+module-dock.workspace = true
+module-widgets.workspace = true
+module-lockscreen.workspace = true
+worker-wallpaper.workspace = true
+egui.workspace = true
+eframe.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

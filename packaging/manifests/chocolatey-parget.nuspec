@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>parget</id>
+    <version>0.1.0</version>
+    <title>Parget</title>
+    <authors>Mayank Meena, GerStudio</authors>
+    <projectUrl>https://github.com/dcryptoniun/parget</projectUrl>
+    <licenseUrl>https://github.com/dcryptoniun/parget/blob/main/README.md</licenseUrl>
+    <description>Sculpt your Windows desktop. 100% Native Rust suite (com.mayank.parget / mayank.parget).</description>
+    <tags>parget rainmeter lively dock dynamic-island rust windows desktop</tags>
+  </metadata>
+</package>

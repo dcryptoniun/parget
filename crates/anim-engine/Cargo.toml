@@ -1,0 +1,15 @@
+[package]
+name = "anim-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Damped spring physics, easing curves, VSync frame pacer, and 0% GPU idle-sleep tracker for Parget."
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true

@@ -1,0 +1,132 @@
+//! Shared OS bridge types independent of Win32 headers.
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+/// Convenience result alias for `win-bridge`.
+pub type WinBridgeResult<T> = std::result::Result<T, WinBridgeError>;
+
+/// Errors produced by OS bridge operations.
+#[derive(Debug, Error)]
+pub enum WinBridgeError {
+    /// Underlying OS API call failed.
+    #[error("OS API error: {0}")]
+    OsError(String),
+    /// Invalid caller input.
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
+    /// Requested capability is unavailable on this OS build.
+    #[error("unsupported on this platform: {0}")]
+    Unsupported(String),
+}
+
+/// Screen rectangle in physical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rect {
+    /// Left X coordinate.
+    pub x: i32,
+    /// Top Y coordinate.
+    pub y: i32,
+    /// Width in pixels.
+    pub width: i32,
+    /// Height in pixels.
+    pub height: i32,
+}
+
+/// Connected display metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorInfo {
+    /// Stable display identifier.
+    pub id: String,
+    /// Friendly monitor name.
+    pub name: String,
+    /// True for primary display.
+    pub primary: bool,
+    /// Full display bounds.
+    pub bounds: Rect,
+    /// Usable work area excluding taskbars/appbars.
+    pub work_area: Rect,
+    /// DPI scale factor percentage (e.g., 100, 125, 150, 200).
+    pub dpi_scale_percent: u32,
+}
+
+/// Power and remote-session status used by smart pause rules.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PowerStatus {
+    /// True if currently running on battery power.
+    pub on_battery: bool,
+    /// True if Windows Battery Saver mode is active.
+    pub battery_saver: bool,
+    /// Remaining battery charge percentage (0–100) if present.
+    pub battery_percent: Option<u8>,
+    /// True if running inside an RDP / remote desktop session.
+    pub is_remote_session: bool,
+}
+
+/// Foreground window metadata for smart pause and profile auto-switching.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForegroundAppInfo {
+    /// Window title.
+    pub title: String,
+    /// Process executable name (e.g., `blender.exe`).
+    pub process_name: String,
+    /// Window bounds.
+    pub bounds: Rect,
+    /// True if the window is maximized.
+    pub is_maximized: bool,
+    /// True if the window covers an entire monitor (fullscreen).
+    pub is_fullscreen: bool,
+    /// True if Start Menu / Search overlay is currently focused.
+    pub is_start_menu: bool,
+    /// Monitor ID containing the window.
+    pub monitor_id: Option<String>,
+}
+
+/// Screen edge for `SHAppBarMessage` space reservation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppBarEdge {
+    /// Top edge (Top Status Bar).
+    Top,
+    /// Bottom edge (Glass Dock / Modern Taskbar).
+    Bottom,
+    /// Left edge.
+    Left,
+    /// Right edge.
+    Right,
+}
+
+/// Detected Windows desktop composition layout for wallpaper parenting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DesktopHostMode {
+    /// Windows 11 24H2+ layout where `Progman` uses `WS_EX_NOREDIRECTIONBITMAP`.
+    Win11_24H2NoRedirection,
+    /// Legacy Windows 10 / pre-24H2 `WorkerW` sibling layout.
+    LegacyWorkerW,
+    /// Non-Windows simulation/native fallback host.
+    Simulated,
+}
+
+/// Handle metadata returned after parenting a wallpaper worker behind desktop icons.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerParentHandle {
+    /// Detected composition strategy.
+    pub mode: DesktopHostMode,
+    /// Native `HWND` value serialized as `isize` (0 on non-Windows).
+    pub parent_hwnd: isize,
+    /// Whether `explorer.exe` restart hook (`SetWinEventHook`) is active.
+    pub explorer_restart_hook_active: bool,
+}
+
+/// Flags describing how desktop widget windows survive `Win+D` ("Show Desktop").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShowDesktopFlags {
+    /// Pin window Z-order to `HWND_BOTTOM`.
+    pub z_order_bottom: bool,
+    /// Intercept `WM_WINDOWPOSCHANGING` to prevent minimizing/raising.
+    pub suppress_windowposchanging_raise: bool,
+    /// Set `WS_EX_NOACTIVATE` so clicking widgets doesn't steal focus.
+    pub no_activate: bool,
+    /// Set `WS_EX_TOOLWINDOW` to hide from Alt+Tab.
+    pub tool_window: bool,
+}

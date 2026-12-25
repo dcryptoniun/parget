@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap10 rescap">
+
+  <Identity
+    Name="mayank.parget"
+    Publisher="CN=Mayank Meena"
+    Version="0.1.0.0"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>Parget</DisplayName>
+    <PublisherDisplayName>GerStudio</PublisherDisplayName>
+    <Logo>Assets\PargetLogo.png</Logo>
+    <uap10:AllowExternalContent>true</uap10:AllowExternalContent>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-US" />
+    <Resource Language="hi-IN" />
+    <Resource Language="ar" />
+  </Resources>
+
+  <Applications>
+    <Application
+      Id="mayank.parget.hub"
+      Executable="parget-hub.exe"
+      uap10:TrustLevel="mediumIL"
+      uap10:RuntimeBehavior="win32App">
+      <uap:VisualElements
+        DisplayName="Parget"
+        Description="Sculpt your Windows desktop. 100% Native Rust."
+        BackgroundColor="#0B0E17"
+        Square150x150Logo="Assets\Parget150.png"
+        Square44x44Logo="Assets\Parget44.png" />
+
+      <Extensions>
+        <uap:Extension Category="windows.fileTypeAssociation">
+          <uap:FileTypeAssociation Name="pgskin">
+            <uap:DisplayName>Parget Widget Skin Pack</uap:DisplayName>
+            <uap:SupportedFileTypes>
+              <uap:FileType>.pgskin</uap:FileType>
+            </uap:SupportedFileTypes>
+          </uap:FileTypeAssociation>
+        </uap:Extension>
+        <uap:Extension Category="windows.fileTypeAssociation">
+          <uap:FileTypeAssociation Name="pgwall">
+            <uap:DisplayName>Parget Live Wallpaper Bundle</uap:DisplayName>
+            <uap:SupportedFileTypes>
+              <uap:FileType>.pgwall</uap:FileType>
+            </uap:SupportedFileTypes>
+          </uap:FileTypeAssociation>
+        </uap:Extension>
+        <uap:Extension Category="windows.fileTypeAssociation">
+          <uap:FileTypeAssociation Name="pgtheme">
+            <uap:DisplayName>Parget Theme</uap:DisplayName>
+            <uap:SupportedFileTypes>
+              <uap:FileType>.pgtheme</uap:FileType>
+            </uap:SupportedFileTypes>
+          </uap:FileTypeAssociation>
+        </uap:Extension>
+        <uap:Extension Category="windows.fileTypeAssociation">
+          <uap:FileTypeAssociation Name="pgplug">
+            <uap:DisplayName>Parget Sandboxed Plugin</uap:DisplayName>
+            <uap:SupportedFileTypes>
+              <uap:FileType>.pgplug</uap:FileType>
+            </uap:SupportedFileTypes>
+          </uap:FileTypeAssociation>
+        </uap:Extension>
+        <uap:Extension Category="windows.fileTypeAssociation">
+          <uap:FileTypeAssociation Name="pgpack">
+            <uap:DisplayName>Parget All-in-One Suite Pack</uap:DisplayName>
+            <uap:SupportedFileTypes>
+              <uap:FileType>.pgpack</uap:FileType>
+            </uap:SupportedFileTypes>
+          </uap:FileTypeAssociation>
+        </uap:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <rescap:Capability Name="unvirtualizedResources" />
+    <Capability Name="internetClient" />
+  </Capabilities>
+</Package>
