@@ -3,7 +3,7 @@
   <Package
     Name="Parget"
     Manufacturer="GerStudio"
-    Version="0.1.0"
+    Version="0.2.0"
     UpgradeCode="6F1B4A8E-2D9C-4E7A-8B3F-1C5E9A2D4F60"
     Scope="perUser">
 
