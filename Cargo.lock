@@ -176,7 +176,7 @@ dependencies = [
 
 [[package]]
 name = "anim-engine"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
 ]
@@ -926,7 +926,7 @@ dependencies = [
 
 [[package]]
 name = "data-engine"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "parget-core",
@@ -2302,7 +2302,7 @@ dependencies = [
 
 [[package]]
 name = "module-dock"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anim-engine",
  "data-engine",
@@ -2313,7 +2313,7 @@ dependencies = [
 
 [[package]]
 name = "module-island"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anim-engine",
  "parget-core",
@@ -2322,7 +2322,7 @@ dependencies = [
 
 [[package]]
 name = "module-lockscreen"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "image",
@@ -2335,7 +2335,7 @@ dependencies = [
 
 [[package]]
 name = "module-widgets"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "data-engine",
  "parget-core",
@@ -2967,7 +2967,7 @@ dependencies = [
 
 [[package]]
 name = "parget-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anim-engine",
  "clap",
@@ -2987,7 +2987,7 @@ dependencies = [
 
 [[package]]
 name = "parget-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "directories",
  "ed25519-dalek",
@@ -3179,7 +3179,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "plugin-host"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "data-engine",
  "parget-core",
@@ -4311,7 +4311,7 @@ dependencies = [
 
 [[package]]
 name = "ui-hub"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anim-engine",
  "clap",
@@ -5186,7 +5186,7 @@ dependencies = [
 
 [[package]]
 name = "win-bridge"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "parget-core",
  "serde",
@@ -5617,7 +5617,7 @@ dependencies = [
 
 [[package]]
 name = "worker-screensaver"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "module-lockscreen",
  "parget-core",
@@ -5627,7 +5627,7 @@ dependencies = [
 
 [[package]]
 name = "worker-wallpaper"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anim-engine",
  "bytemuck",

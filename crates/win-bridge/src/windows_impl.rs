@@ -525,3 +525,79 @@ pub fn taskbar_created_message_id() -> WinBridgeResult<u32> {
     }
     Ok(msg)
 }
+
+/// Registers or removes Parget in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+pub fn set_launch_at_login(enabled: bool, exe_path: &str) -> WinBridgeResult<()> {
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegCreateKeyExW,
+        RegDeleteValueW, RegSetValueExW,
+    };
+
+    let mut key = HKEY::default();
+    let status = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+            Some(0),
+            PCWSTR::null(),
+            windows::Win32::System::Registry::REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut key,
+            None,
+        )
+    };
+    if status.is_err() {
+        return Err(WinBridgeError::OsError(format!(
+            "RegCreateKeyExW(Run) failed: {status:?}"
+        )));
+    }
+
+    let result = if enabled {
+        let value = format!("\"{exe_path}\" --minimized");
+        let mut wide: Vec<u16> = value.encode_utf16().collect();
+        wide.push(0);
+        let bytes =
+            unsafe { std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2) };
+        let st = unsafe { RegSetValueExW(key, w!("Parget"), Some(0), REG_SZ, Some(bytes)) };
+        if st.is_err() {
+            Err(WinBridgeError::OsError(format!(
+                "RegSetValueExW(Parget) failed: {st:?}"
+            )))
+        } else {
+            Ok(())
+        }
+    } else {
+        // Deleting a non-existent value is treated as success.
+        let _ = unsafe { RegDeleteValueW(key, w!("Parget")) };
+        Ok(())
+    };
+    let _ = unsafe { RegCloseKey(key) };
+    result
+}
+
+/// Checks whether `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Parget` exists.
+#[must_use]
+pub fn is_launch_at_login_enabled() -> bool {
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+    };
+    let mut key = HKEY::default();
+    let opened = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+            Some(0),
+            KEY_QUERY_VALUE,
+            &mut key,
+        )
+    };
+    if opened.is_err() {
+        return false;
+    }
+    let mut size = 0u32;
+    let exists =
+        unsafe { RegQueryValueExW(key, w!("Parget"), None, None, None, Some(&mut size)) }.is_ok();
+    let _ = unsafe { RegCloseKey(key) };
+    exists
+}

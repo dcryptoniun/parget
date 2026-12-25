@@ -492,6 +492,8 @@ pub struct PargetConfig {
     pub update_channel: UpdateChannel,
     /// Enable optional Quick Command Palette (`Alt+Space`).
     pub command_palette_enabled: bool,
+    /// Launch Parget automatically when the user signs in to Windows.
+    pub start_on_login: bool,
     /// Community Registry repository (`mayank/parget-registry`).
     pub registry_repo: String,
     /// Accessibility settings.
@@ -524,6 +526,7 @@ impl Default for PargetConfig {
             active_profile: "work".to_string(),
             update_channel: UpdateChannel::Stable,
             command_palette_enabled: true,
+            start_on_login: false,
             registry_repo: COMMUNITY_REGISTRY_REPO.to_string(),
             accessibility: AccessibilityConfig::default(),
             theme: ThemeConfig::default(),

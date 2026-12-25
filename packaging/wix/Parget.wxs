@@ -3,7 +3,7 @@
   <Package
     Name="Parget"
     Manufacturer="GerStudio"
-    Version="0.2.0"
+    Version="0.3.0"
     UpgradeCode="6F1B4A8E-2D9C-4E7A-8B3F-1C5E9A2D4F60"
     Scope="perUser">
 
@@ -12,44 +12,112 @@
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="INSTALLFOLDER" Name="mayank.parget">
-        <Component Id="MainBinaries" Guid="A93B2C1D-4E5F-4A6B-8C7D-9E0F1A2B3C4D">
-          <File Id="PargetHubExe" Source="$(var.BinDir)\parget-hub.exe" KeyPath="yes" />
-          <File Id="PargetCliExe" Source="$(var.BinDir)\parget.exe" />
-          <File Id="WorkerWallpaperExe" Source="$(var.BinDir)\worker-wallpaper.exe" />
-          <File Id="PargetSaverScr" Source="$(var.BinDir)\parget-saver.scr" />
-
-          <!-- .pg* Explorer File Associations (ProgID: mayank.parget.*) -->
-          <ProgId Id="mayank.parget.pgskin" Description="Parget Widget Skin Pack">
-            <Extension Id="pgskin" ContentType="application/vnd.mayank.parget.skin+zip">
-              <Verb Id="open" Command="Install with Parget" TargetFile="PargetHubExe" Argument='--install "%1"' />
-            </Extension>
-          </ProgId>
-          <ProgId Id="mayank.parget.pgwall" Description="Parget Live Wallpaper Bundle">
-            <Extension Id="pgwall" ContentType="application/vnd.mayank.parget.wallpaper+zip">
-              <Verb Id="open" Command="Install with Parget" TargetFile="PargetHubExe" Argument='--install "%1"' />
-            </Extension>
-          </ProgId>
-          <ProgId Id="mayank.parget.pgtheme" Description="Parget Theme">
-            <Extension Id="pgtheme" ContentType="application/vnd.mayank.parget.theme+zip">
-              <Verb Id="open" Command="Install with Parget" TargetFile="PargetHubExe" Argument='--install "%1"' />
-            </Extension>
-          </ProgId>
-          <ProgId Id="mayank.parget.pgplug" Description="Parget Sandboxed Plugin">
-            <Extension Id="pgplug" ContentType="application/vnd.mayank.parget.plugin+zip">
-              <Verb Id="open" Command="Install with Parget" TargetFile="PargetHubExe" Argument='--install "%1"' />
-            </Extension>
-          </ProgId>
-          <ProgId Id="mayank.parget.pgpack" Description="Parget All-in-One Suite Pack">
-            <Extension Id="pgpack" ContentType="application/vnd.mayank.parget.pack+zip">
-              <Verb Id="open" Command="Install with Parget" TargetFile="PargetHubExe" Argument='--install "%1"' />
-            </Extension>
-          </ProgId>
-        </Component>
+        <Directory Id="LocalesDir" Name="locales">
+          <Directory Id="LocaleEnUsDir" Name="en-US" />
+          <Directory Id="LocaleHiInDir" Name="hi-IN" />
+          <Directory Id="LocaleArDir" Name="ar" />
+        </Directory>
       </Directory>
     </StandardDirectory>
 
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="PargetMenuFolder" Name="Parget" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+
+    <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
+      <Component Id="MainBinaries" Guid="A93B2C1D-4E5F-4A6B-8C7D-9E0F1A2B3C4D">
+        <RegistryValue Root="HKCU" Key="Software\mayank.parget" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+        <File Id="PargetHubExe" Source="$(var.BinDir)\parget-hub.exe" />
+        <File Id="PargetCliExe" Source="$(var.BinDir)\parget.exe" />
+        <File Id="WorkerWallpaperExe" Source="$(var.BinDir)\worker-wallpaper.exe" />
+        <File Id="PargetSaverScr" Source="$(var.BinDir)\parget-saver.scr" />
+        <File Id="PargetIconSvg" Source="$(var.RepoRoot)\assets\parget.svg" />
+        <File Id="PargetReadme" Source="$(var.RepoRoot)\README.md" />
+
+        <!-- .pg* Explorer File Associations (ProgID: mayank.parget.*) -->
+        <ProgId Id="mayank.parget.pgskin" Description="Parget Widget Skin Pack">
+          <Extension Id="pgskin" ContentType="application/vnd.mayank.parget.skin+zip">
+            <Verb Id="open" Command="Install with Parget" TargetFile="PargetHubExe" Argument='--install "%1"' />
+          </Extension>
+        </ProgId>
+        <ProgId Id="mayank.parget.pgwall" Description="Parget Live Wallpaper Bundle">
+          <Extension Id="pgwall" ContentType="application/vnd.mayank.parget.wallpaper+zip">
+            <Verb Id="open" Command="Install with Parget" TargetFile="PargetHubExe" Argument='--install "%1"' />
+          </Extension>
+        </ProgId>
+        <ProgId Id="mayank.parget.pgtheme" Description="Parget Theme">
+          <Extension Id="pgtheme" ContentType="application/vnd.mayank.parget.theme+zip">
+            <Verb Id="open" Command="Install with Parget" TargetFile="PargetHubExe" Argument='--install "%1"' />
+          </Extension>
+        </ProgId>
+        <ProgId Id="mayank.parget.pgplug" Description="Parget Sandboxed Plugin">
+          <Extension Id="pgplug" ContentType="application/vnd.mayank.parget.plugin+zip">
+            <Verb Id="open" Command="Install with Parget" TargetFile="PargetHubExe" Argument='--install "%1"' />
+          </Extension>
+        </ProgId>
+        <ProgId Id="mayank.parget.pgpack" Description="Parget All-in-One Suite Pack">
+          <Extension Id="pgpack" ContentType="application/vnd.mayank.parget.pack+zip">
+            <Verb Id="open" Command="Install with Parget" TargetFile="PargetHubExe" Argument='--install "%1"' />
+          </Extension>
+        </ProgId>
+      </Component>
+
+      <!-- Auto-start when user signs in to Windows -->
+      <Component Id="StartupEntry" Guid="D14E5F6A-7B8C-4D9E-A012-3456789ABCDE">
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\Microsoft\Windows\CurrentVersion\Run"
+          Name="Parget"
+          Type="string"
+          Value='"[INSTALLFOLDER]parget-hub.exe" --minimized'
+          KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="LocaleComponents">
+      <Component Id="LocaleEnUs" Directory="LocaleEnUsDir" Guid="B12C3D4E-5F60-4789-90AB-CDEF12345601">
+        <RegistryValue Root="HKCU" Key="Software\mayank.parget\locales" Name="en-US" Type="integer" Value="1" KeyPath="yes" />
+        <File Id="EnUsFtl" Source="$(var.RepoRoot)\locales\en-US\parget.ftl" />
+      </Component>
+      <Component Id="LocaleHiIn" Directory="LocaleHiInDir" Guid="B12C3D4E-5F60-4789-90AB-CDEF12345602">
+        <RegistryValue Root="HKCU" Key="Software\mayank.parget\locales" Name="hi-IN" Type="integer" Value="1" KeyPath="yes" />
+        <File Id="HiInFtl" Source="$(var.RepoRoot)\locales\hi-IN\parget.ftl" />
+      </Component>
+      <Component Id="LocaleAr" Directory="LocaleArDir" Guid="B12C3D4E-5F60-4789-90AB-CDEF12345603">
+        <RegistryValue Root="HKCU" Key="Software\mayank.parget\locales" Name="ar" Type="integer" Value="1" KeyPath="yes" />
+        <File Id="ArFtl" Source="$(var.RepoRoot)\locales\ar\parget.ftl" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="ShortcutComponents">
+      <Component Id="StartMenuShortcut" Directory="PargetMenuFolder" Guid="C23D4E5F-6071-489A-BCDE-F01234567801">
+        <Shortcut
+          Id="PargetStartMenuLnk"
+          Name="Parget"
+          Description="Sculpt your Windows desktop — 100% Native Rust"
+          Target="[INSTALLFOLDER]parget-hub.exe"
+          WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="CleanPargetMenuFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\mayank.parget" Name="start_menu_shortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+
+      <Component Id="DesktopShortcut" Directory="DesktopFolder" Guid="C23D4E5F-6071-489A-BCDE-F01234567802">
+        <Shortcut
+          Id="PargetDesktopLnk"
+          Name="Parget"
+          Description="Sculpt your Windows desktop — 100% Native Rust"
+          Target="[INSTALLFOLDER]parget-hub.exe"
+          WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\mayank.parget" Name="desktop_shortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
     <Feature Id="ProductFeature" Title="Parget" Level="1">
-      <ComponentRef Id="MainBinaries" />
+      <ComponentGroupRef Id="ProductComponents" />
+      <ComponentGroupRef Id="LocaleComponents" />
+      <ComponentGroupRef Id="ShortcutComponents" />
     </Feature>
   </Package>
 </Wix>

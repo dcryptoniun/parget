@@ -61,11 +61,11 @@ enum Commands {
         #[command(subcommand)]
         action: PackageAction,
     },
-    /// Convert a legacy Rainmeter `.ini` skin directly into a Parget `.pgskin` bundle.
-    ImportRainmeter {
-        /// Input Rainmeter `.ini` path.
+    /// Convert external skin formats (`.ini` / `.rmskin`) into native Parget `.pgskin` bundle files.
+    Convert {
+        /// Input external skin file (`.ini` or `.rmskin`).
         input: PathBuf,
-        /// Output `.pgskin` path.
+        /// Output `.pgskin` path (or directory for multi-skin `.rmskin` archives).
         output: PathBuf,
         /// Optional display name override.
         #[arg(long)]
@@ -413,7 +413,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("{}", serde_json::to_string_pretty(&specs)?);
             }
         },
-        Commands::ImportRainmeter {
+        Commands::Convert {
             input,
             output,
             name,
@@ -435,10 +435,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 for (idx, (layout, report)) in imported.iter().enumerate() {
                     let slug = layout.name.to_ascii_lowercase().replace(' ', "-");
                     let dest = out_dir.join(format!("{slug}.pgskin"));
-                    let id = format!("imported.{slug}-{idx}");
+                    let id = format!("converted.{slug}-{idx}");
                     export_pgskin(&dest, &id, "1.0.0", layout)?;
                     println!(
-                        "Imported '{}' ({} measures, {} meters) -> {}",
+                        "Converted '{}' ({} measures, {} meters) -> {}",
                         layout.name,
                         report.measures_parsed,
                         report.meters_converted,
@@ -446,7 +446,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
                 if imported.is_empty() {
-                    println!("No valid Rainmeter skin .ini entries found in archive.");
+                    println!("No convertible skin .ini entries found in archive.");
+                } else {
+                    println!(
+                        "Parget runs native .pg* bundles only. Install any converted file with: parget install <file.pgskin>"
+                    );
                 }
             } else {
                 let ini = fs::read_to_string(&input)?;
@@ -454,19 +458,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     input
                         .file_stem()
                         .and_then(|s| s.to_str())
-                        .unwrap_or("Imported Skin")
+                        .unwrap_or("Converted Skin")
                         .to_string()
                 });
                 let (layout, report) = import_rainmeter_ini(&skin_name, &ini);
                 let id = format!(
-                    "imported.{}",
+                    "converted.{}",
                     skin_name.to_ascii_lowercase().replace(' ', "-")
                 );
                 export_pgskin(&output, &id, "1.0.0", &layout)?;
                 println!(
-                    "Imported {} measures & {} meters -> {}",
+                    "Converted {} measures & {} meters -> {}",
                     report.measures_parsed,
                     report.meters_converted,
+                    output.display()
+                );
+                println!(
+                    "Parget runs native .pg* bundles only. Install with: parget install {}",
                     output.display()
                 );
                 for w in report.warnings {

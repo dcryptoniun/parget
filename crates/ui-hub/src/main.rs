@@ -18,6 +18,9 @@ struct Args {
     /// Open a `.pgskin`, `.pgwall`, `.pgtheme`, `.pgplug`, or `.pgpack` in the Installer modal.
     #[arg(long)]
     install: Option<PathBuf>,
+    /// Start minimized/quietly (used when launched on Windows login).
+    #[arg(long)]
+    minimized: bool,
 }
 
 fn main() -> eframe::Result<()> {
@@ -27,11 +30,16 @@ fn main() -> eframe::Result<()> {
     win_bridge::install_panic_restore_hook(win_bridge::restore_stock_taskbar_raw);
 
     let args = Args::parse();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(format!("{APP_NAME} Control Hub"))
+        .with_inner_size([1120.0, 740.0])
+        .with_min_inner_size([840.0, 560.0]);
+    if args.minimized {
+        viewport = viewport.with_active(false);
+        tracing::info!("parget-hub started in background login mode (--minimized)");
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(format!("{APP_NAME} Control Hub"))
-            .with_inner_size([1120.0, 740.0])
-            .with_min_inner_size([840.0, 560.0]),
+        viewport,
         ..eframe::NativeOptions::default()
     };
 

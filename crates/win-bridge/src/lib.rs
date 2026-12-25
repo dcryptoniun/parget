@@ -137,6 +137,23 @@ pub fn taskbar_created_message_id() -> WinBridgeResult<u32> {
     platform::taskbar_created_message_id()
 }
 
+/// Enables or disables starting Parget automatically when the user signs in to Windows
+/// (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Parget`).
+pub fn set_launch_at_login(enabled: bool, exe_path: &str) -> WinBridgeResult<()> {
+    if enabled && (exe_path.trim().is_empty() || exe_path.chars().any(char::is_control)) {
+        return Err(WinBridgeError::InvalidInput(
+            "exe_path must be non-empty and free of control characters".to_string(),
+        ));
+    }
+    platform::set_launch_at_login(enabled, exe_path.trim())
+}
+
+/// Returns whether Parget is currently registered to start on Windows sign-in.
+#[must_use]
+pub fn is_launch_at_login_enabled() -> bool {
+    platform::is_launch_at_login_enabled()
+}
+
 /// Updates the native Windows lockscreen wallpaper image via WinRT
 /// (`UserProfilePersonalizationSettings::TrySetLockScreenImageAsync`).
 ///

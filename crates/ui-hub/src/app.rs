@@ -1200,14 +1200,21 @@ impl PargetHubApp {
             });
 
             card_frame(ui, |ui| {
-                ui.heading("Import Rainmeter (.ini / .rmskin)");
+                ui.heading("Convert External Skin → .pgskin");
+                ui.label(
+                    RichText::new("Parget runs native .pg* packages only. Convert legacy .ini or .rmskin files into .pgskin format first.")
+                        .size(11.0)
+                        .color(Color32::from_rgb(148, 163, 184)),
+                );
                 ui.add(
                     egui::TextEdit::singleline(&mut self.rainmeter_import_path)
                         .hint_text("C:\\Skins\\MySkin.ini or .rmskin")
                         .desired_width(260.0),
                 );
-                if ui.button("Import Into Studio").clicked() {
+                if ui.button("Convert to .pgskin").clicked() {
                     let path = PathBuf::from(self.rainmeter_import_path.trim());
+                    let out_dir = PargetConfig::default_data_dir().join("converted");
+                    let _ = std::fs::create_dir_all(&out_dir);
                     let is_rmskin = path
                         .extension()
                         .and_then(|e| e.to_str())
@@ -1215,16 +1222,34 @@ impl PargetHubApp {
                     if is_rmskin {
                         match import_rainmeter_rmskin(&path) {
                             Ok(items) => {
-                                let count = items.len();
-                                for (layout, _) in items {
-                                    for w in layout.widgets {
-                                        self.studio.layout.widgets.push(w);
+                                let mut first_out: Option<PathBuf> = None;
+                                for (idx, (layout, _)) in items.iter().enumerate() {
+                                    let slug = layout.name.to_ascii_lowercase().replace(' ', "-");
+                                    let dest = out_dir.join(format!("{slug}.pgskin"));
+                                    let id = format!("converted.{slug}-{idx}");
+                                    if module_widgets::export_pgskin(&dest, &id, "1.0.0", layout)
+                                        .is_ok()
+                                        && first_out.is_none()
+                                    {
+                                        first_out = Some(dest);
                                     }
                                 }
-                                self.status_toast =
-                                    Some(format!("Imported {count} Rainmeter skins from .rmskin"));
+                                if let Some(first) = first_out {
+                                    self.installer_report = Some(validate_package(&first));
+                                    self.installer_path = Some(first);
+                                    self.status_toast = Some(format!(
+                                        "Converted {} skins to .pgskin in {}",
+                                        items.len(),
+                                        out_dir.display()
+                                    ));
+                                } else {
+                                    self.status_toast = Some(
+                                        "No convertible skin .ini entries found in archive."
+                                            .to_string(),
+                                    );
+                                }
                             }
-                            Err(e) => self.status_toast = Some(format!("Import error: {e}")),
+                            Err(e) => self.status_toast = Some(format!("Convert error: {e}")),
                         }
                     } else {
                         match std::fs::read_to_string(&path) {
@@ -1232,16 +1257,26 @@ impl PargetHubApp {
                                 let name = path
                                     .file_stem()
                                     .and_then(|s| s.to_str())
-                                    .unwrap_or("Imported");
+                                    .unwrap_or("converted");
+                                let slug = name.to_ascii_lowercase().replace(' ', "-");
                                 let (layout, report) = import_rainmeter_ini(name, &ini);
-                                for w in layout.widgets {
-                                    self.selected_widget_id = Some(w.id.clone());
-                                    self.studio.layout.widgets.push(w);
+                                let dest = out_dir.join(format!("{slug}.pgskin"));
+                                let id = format!("converted.{slug}");
+                                match module_widgets::export_pgskin(&dest, &id, "1.0.0", &layout) {
+                                    Ok(()) => {
+                                        self.installer_report = Some(validate_package(&dest));
+                                        self.installer_path = Some(dest.clone());
+                                        self.status_toast = Some(format!(
+                                            "Converted ({} measures, {} meters) -> {}",
+                                            report.measures_parsed,
+                                            report.meters_converted,
+                                            dest.display()
+                                        ));
+                                    }
+                                    Err(e) => {
+                                        self.status_toast = Some(format!("Export error: {e}"))
+                                    }
                                 }
-                                self.status_toast = Some(format!(
-                                    "Imported {} measures & {} meters",
-                                    report.measures_parsed, report.meters_converted
-                                ));
                             }
                             Err(e) => self.status_toast = Some(format!("Read error: {e}")),
                         }
@@ -1699,6 +1734,27 @@ impl PargetHubApp {
                 );
             }
             ui.separator();
+            let mut autostart = self.config.start_on_login;
+            if ui
+                .checkbox(&mut autostart, "Start Parget when Windows signs in")
+                .changed()
+            {
+                self.config.start_on_login = autostart;
+                let exe = std::env::current_exe()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|_| "parget-hub.exe".to_string());
+                match win_bridge::set_launch_at_login(autostart, &exe) {
+                    Ok(()) => {
+                        self.status_toast = Some(if autostart {
+                            "Enabled start on Windows sign-in.".to_string()
+                        } else {
+                            "Disabled start on Windows sign-in.".to_string()
+                        });
+                    }
+                    Err(e) => self.status_toast = Some(format!("Startup registry error: {e}")),
+                }
+            }
+            ui.separator();
             if ui.button("Export Full Suite Backup (.pgpack)").clicked() {
                 let out = PargetConfig::default_data_dir()
                     .join("exports")
@@ -1709,7 +1765,7 @@ impl PargetHubApp {
                     &SuiteBundle {
                         id: "custom.hub-backup",
                         name: "Parget Suite Backup",
-                        version: "0.2.0",
+                        version: env!("CARGO_PKG_VERSION"),
                         author: LEAD_DEVELOPER,
                         description: "Exported from Parget Control Hub",
                         config: &self.config,

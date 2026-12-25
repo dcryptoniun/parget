@@ -1,9 +1,9 @@
 {
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Sculpt your Windows desktop. 100% Native Rust desktop customization suite (com.mayank.parget).",
   "homepage": "https://github.com/dcryptoniun/parget",
   "license": "MIT|Apache-2.0",
-  "url": "https://github.com/dcryptoniun/parget/releases/download/v0.2.0/Parget-Portable-x64.zip",
+  "url": "https://github.com/dcryptoniun/parget/releases/download/v0.3.0/Parget-Portable-x64.zip",
   "hash": "REPLACE_WITH_SHA256",
   "bin": [
     "parget.exe",

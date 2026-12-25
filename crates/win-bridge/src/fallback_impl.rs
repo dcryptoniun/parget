@@ -163,3 +163,18 @@ pub fn shell_open(target: &str) -> WinBridgeResult<()> {
 pub fn taskbar_created_message_id() -> WinBridgeResult<u32> {
     Ok(0)
 }
+
+static SIM_LAUNCH_AT_LOGIN: AtomicBool = AtomicBool::new(false);
+
+/// Simulates toggling `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Parget`.
+pub fn set_launch_at_login(enabled: bool, exe_path: &str) -> WinBridgeResult<()> {
+    SIM_LAUNCH_AT_LOGIN.store(enabled, Ordering::SeqCst);
+    tracing::info!(enabled, exe_path, "simulated launch_at_login update");
+    Ok(())
+}
+
+/// Returns simulated startup registration state on non-Windows hosts.
+#[must_use]
+pub fn is_launch_at_login_enabled() -> bool {
+    SIM_LAUNCH_AT_LOGIN.load(Ordering::SeqCst)
+}
