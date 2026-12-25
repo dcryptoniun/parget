@@ -1,17 +1,59 @@
 name: Release
 
 # Intentionally excludes Winget PR automation and code-signing automation.
+# Automatically builds and publishes a GitHub Release whenever
+# [workspace.package].version in Cargo.toml is bumped on main (or on v* tags / manual dispatch).
 
 on:
   push:
+    branches: ["main"]
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  detect-version:
+    name: Detect version update
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+      should_release: ${{ steps.ver.outputs.should_release }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: ver
+        name: Read Cargo.toml version & check existing release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          TAG="v${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]] || [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            echo "Release requested via ${GITHUB_EVENT_NAME} (${GITHUB_REF})."
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          elif gh release view "${TAG}" >/dev/null 2>&1 || git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "Release ${TAG} already exists; skipping auto-release."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "New version ${TAG} detected in Cargo.toml; triggering auto-release!"
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build-windows:
-    name: Build Windows (${{ matrix.target }})
+    name: Build Windows (${{ matrix.arch }})
+    needs: detect-version
+    if: needs.detect-version.outputs.should_release == 'true'
     strategy:
       matrix:
         include:
@@ -23,40 +65,50 @@ jobs:
             arch: arm64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
       - name: Build release binaries
         run: cargo build --release --workspace --target ${{ matrix.target }}
-      - name: Package portable ZIP
+      - name: Package portable ZIP & standalone screensaver
         shell: pwsh
         run: |
           ./packaging/portable/bundle-portable.ps1 `
             -TargetDir "target/${{ matrix.target }}/release" `
             -OutZip "dist/Parget-Portable-${{ matrix.arch }}.zip"
-      - name: Generate sample .pg* packages
+          Copy-Item "target/${{ matrix.target }}/release/parget-saver.exe" "dist/parget-saver-${{ matrix.arch }}.scr"
+      - name: Generate sample .pg* bundle (x64)
+        if: matrix.arch == 'x64'
         shell: pwsh
         run: |
           ./target/${{ matrix.target }}/release/parget.exe samples generate dist/samples
+          Compress-Archive -Path "dist/samples/*" -DestinationPath "dist/Parget-Samples.zip" -Force
+          Remove-Item -Recurse -Force "dist/samples"
       - name: Generate SHA256SUMS
         shell: pwsh
         run: |
-          Get-FileHash dist/*.zip | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Out-File -Encoding ascii "dist/SHA256SUMS-${{ matrix.arch }}.txt"
-      - uses: actions/upload-artifact@v4
+          Get-ChildItem dist -File | Get-FileHash | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Out-File -Encoding ascii "dist/SHA256SUMS-${{ matrix.arch }}.txt"
+      - uses: actions/upload-artifact@v7
         with:
           name: parget-${{ matrix.arch }}
           path: dist/*
 
   publish-release:
-    needs: build-windows
+    name: Publish GitHub Release
+    needs: [detect-version, build-windows]
+    if: needs.detect-version.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
+          tag_name: ${{ needs.detect-version.outputs.tag }}
+          name: Parget ${{ needs.detect-version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: artifacts/*
