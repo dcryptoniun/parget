@@ -5,9 +5,14 @@
 //! 2.5D mouse-reactive depth parallax math, multi-monitor span/duplicate layout calculation,
 //! Lively-parity+ smart pause evaluation, and automatic GPU-to-CPU software fallback.
 
+pub mod desktop_features;
 pub mod effects;
 pub mod shaders;
 
+pub use desktop_features::{
+    ImageDiffReport, PlaylistPlayer, TryOnDesktopSession, apply_adjustments, compare_image_files,
+    compare_images,
+};
 pub use effects::{
     SlideTransition, SlideshowController, VideoFormat, VideoPlaybackState, blend_frames,
     detect_video_format, render_depth_parallax,
@@ -21,7 +26,7 @@ use anim_engine::{Spring2D, SpringConfig};
 use bytemuck::{Pod, Zeroable};
 use data_engine::SpectrumFrame;
 use image::{Rgb, RgbImage};
-use parget_core::{MultiMonitorMode, SmartPauseRules};
+use parget_core::{GpuPreference, MultiMonitorMode, SmartPauseRules};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use win_bridge::{ForegroundAppInfo, PowerStatus, Rect};
@@ -124,15 +129,35 @@ pub enum RendererBackend {
 /// Probes available `wgpu` adapters and falls back cleanly to CPU software rendering if unavailable.
 #[must_use]
 pub fn probe_backend(gpu_saturated: bool, allow_software_fallback: bool) -> RendererBackend {
+    probe_backend_with_preference(
+        GpuPreference::Integrated,
+        gpu_saturated,
+        allow_software_fallback,
+    )
+}
+
+/// Probes `wgpu` adapters respecting [`GpuPreference`] (`Integrated` keeps discrete GPUs at 0% on hybrid laptops).
+#[must_use]
+pub fn probe_backend_with_preference(
+    preference: GpuPreference,
+    gpu_saturated: bool,
+    allow_software_fallback: bool,
+) -> RendererBackend {
     if gpu_saturated && allow_software_fallback {
         return RendererBackend::SoftwareFallback {
             reason: "GPU queue saturated by foreground workload".to_string(),
         };
     }
 
+    let power_preference = match preference {
+        GpuPreference::Integrated => wgpu::PowerPreference::LowPower,
+        GpuPreference::Auto => wgpu::PowerPreference::None,
+        GpuPreference::Discrete => wgpu::PowerPreference::HighPerformance,
+    };
+
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter_opt = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::LowPower,
+        power_preference,
         compatible_surface: None,
         force_fallback_adapter: false,
         apply_limit_buckets: false,
@@ -197,6 +222,31 @@ pub struct PauseDecision {
     pub should_pause: bool,
     /// Human-readable reason.
     pub reason: String,
+}
+
+/// Evaluates smart-pause rules including optional `other_audio_playing` state (inspired by `frame-rust`).
+#[must_use]
+pub fn evaluate_smart_pause_with_audio(
+    rules: &SmartPauseRules,
+    foreground: Option<&ForegroundAppInfo>,
+    power: Option<&PowerStatus>,
+    gpu_usage_percent: Option<u8>,
+    target_monitor_id: Option<&str>,
+    other_audio_playing: bool,
+) -> PauseDecision {
+    if rules.pause_on_other_audio && other_audio_playing {
+        return PauseDecision {
+            should_pause: true,
+            reason: "Another app is playing audio".to_string(),
+        };
+    }
+    evaluate_smart_pause(
+        rules,
+        foreground,
+        power,
+        gpu_usage_percent,
+        target_monitor_id,
+    )
 }
 
 /// Evaluates Lively-parity+ smart pause rules against current system state.

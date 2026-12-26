@@ -14,12 +14,12 @@ use module_widgets::{
     import_rainmeter_ini, import_rainmeter_rmskin, snap_to_grid,
 };
 use parget_core::{
-    APP_NAME, Capability, DEFAULT_IPC_PORT, DockMode, IpcCommand, IpcResponse, IpcServer,
-    IslandMode, LEAD_DEVELOPER, Localizer, MSIX_IDENTITY, MultiMonitorMode, PACKAGE_ID,
+    APP_NAME, Capability, DEFAULT_IPC_PORT, DockMode, GpuPreference, IpcCommand, IpcResponse,
+    IpcServer, IslandMode, LEAD_DEVELOPER, Localizer, MSIX_IDENTITY, MultiMonitorMode, PACKAGE_ID,
     PALETTE_HOTKEY, PackageKind, PackageManifest, PaletteAction, PaletteEngine, PargetConfig,
     RegistryIndex, RegistryQuery, STUDIO_NAME, SuiteBundle, SurfaceMaterial, ThemeConfig, UiMode,
-    UpdateChannel, ValidationReport, default_ipc_state_path, export_suite_pack, extract_package,
-    validate_package,
+    UpdateChannel, ValidationReport, WallpaperAdjustments, WallpaperFit, default_ipc_state_path,
+    export_suite_pack, extract_package, validate_package,
 };
 use plugin_host::{
     CapabilityGrantSet, LoadedPlugin, PluginHost, PluginOutput, PluginRuntime, UiNode,
@@ -29,8 +29,9 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 use worker_wallpaper::{
-    BUILTIN_SHADERS, DEFAULT_AURORA_WGSL, PerMonitorWallpaperManager, RendererBackend,
-    ShaderUniforms, render_shader_cpu_image,
+    BUILTIN_SHADERS, DEFAULT_AURORA_WGSL, PerMonitorWallpaperManager, PlaylistPlayer,
+    RendererBackend, ShaderUniforms, TryOnDesktopSession, apply_adjustments,
+    render_shader_cpu_image,
 };
 
 /// Sidebar navigation tabs in Parget Control Hub.
@@ -132,6 +133,8 @@ pub struct PargetHubApp {
     island_clip_search: String,
     new_dock_label: String,
     new_dock_cmd: String,
+    try_on: Option<TryOnDesktopSession>,
+    playlist_player: PlaylistPlayer,
 }
 
 impl PargetHubApp {
@@ -142,8 +145,11 @@ impl PargetHubApp {
         let config = PargetConfig::load_from_path(&config_path).unwrap_or_default();
         let localizer = Localizer::new(&config.locale);
         let safe_mode = win_bridge::is_safe_mode_requested();
-        let backend =
-            worker_wallpaper::probe_backend(false, config.wallpaper.auto_software_fallback);
+        let backend = worker_wallpaper::probe_backend_with_preference(
+            config.wallpaper.gpu_preference,
+            false,
+            config.wallpaper.auto_software_fallback,
+        );
         let raw_toml_buffer = toml::to_string_pretty(&config).unwrap_or_default();
 
         apply_theme(
@@ -295,6 +301,8 @@ impl PargetHubApp {
             island_clip_search: String::new(),
             new_dock_label: String::new(),
             new_dock_cmd: String::new(),
+            try_on: None,
+            playlist_player: PlaylistPlayer::new(0x5041_5247),
         }
     }
 
@@ -357,6 +365,70 @@ impl PargetHubApp {
             let _ = self.dock.panic_restore();
             self.status_toast =
                 Some("Stock Windows taskbar restored via panic hotkey.".to_string());
+        }
+
+        // Global wallpaper hotkeys (inspired by frame-rust): Ctrl+Alt+P pause, M mute, N next.
+        if ctx.input(|i| i.modifiers.ctrl && i.modifiers.alt && i.key_pressed(egui::Key::P)) {
+            self.config.wallpaper.enabled = !self.config.wallpaper.enabled;
+            self.monitor_wallpapers
+                .set_manual_pause(None, !self.config.wallpaper.enabled);
+            self.status_toast = Some(if self.config.wallpaper.enabled {
+                "Wallpaper resumed (Ctrl+Alt+P).".to_string()
+            } else {
+                "Wallpaper paused (Ctrl+Alt+P).".to_string()
+            });
+        }
+        if ctx.input(|i| i.modifiers.ctrl && i.modifiers.alt && i.key_pressed(egui::Key::M)) {
+            self.config.wallpaper.mute_audio = !self.config.wallpaper.mute_audio;
+            self.status_toast = Some(if self.config.wallpaper.mute_audio {
+                "Wallpaper audio muted (Ctrl+Alt+M).".to_string()
+            } else {
+                "Wallpaper audio unmuted (Ctrl+Alt+M).".to_string()
+            });
+        }
+        if ctx.input(|i| i.modifiers.ctrl && i.modifiers.alt && i.key_pressed(egui::Key::N))
+            && let Some(next_id) = self.playlist_player.next(&self.config.wallpaper.playlist)
+        {
+            self.active_shader_preset = next_id.clone();
+            self.config.wallpaper.active_wallpaper = Some(format!("core.{next_id}"));
+            self.monitor_wallpapers.set_shader(None, &next_id);
+            self.status_toast = Some(format!("Next wallpaper: {next_id} (Ctrl+Alt+N)"));
+        }
+
+        // Tick Try-on-Desktop auto-revert countdown.
+        if let Some(ref mut session) = self.try_on
+            && let Some(prev) = session.tick(dt)
+        {
+            self.active_shader_preset = prev.clone();
+            self.config.wallpaper.active_wallpaper = Some(format!("core.{prev}"));
+            self.monitor_wallpapers.set_shader(None, &prev);
+            self.try_on = None;
+            self.status_toast = Some(format!("Try-on-Desktop expired; reverted to '{prev}'."));
+        }
+
+        // Tick timed wallpaper playlist rotation.
+        if self.try_on.is_none()
+            && self.config.wallpaper.enabled
+            && let Some(next_id) = self
+                .playlist_player
+                .tick(dt, &self.config.wallpaper.playlist)
+        {
+            self.active_shader_preset = next_id.clone();
+            self.config.wallpaper.active_wallpaper = Some(format!("core.{next_id}"));
+            self.monitor_wallpapers.set_shader(None, &next_id);
+            self.status_toast = Some(format!("Playlist switched to '{next_id}'."));
+        }
+
+        // Dynamically tint Control Hub accent color from active Now Playing track.
+        if self.config.wallpaper.match_media_accent
+            && self.config.theme.accent_hex != self.measures.media.dominant_color_hex
+        {
+            self.config.theme.accent_hex = self.measures.media.dominant_color_hex.clone();
+            apply_theme(
+                ctx,
+                &self.config.theme,
+                self.config.accessibility.high_contrast,
+            );
         }
 
         // Drain live IPC commands from `parget` CLI.
@@ -1290,7 +1362,37 @@ impl PargetHubApp {
         let accent = self.accent();
         let mut force_refresh = false;
         card_frame(ui, |ui| {
-            ui.heading("Built-in WGSL Shader Library (5 Presets)");
+            ui.heading(format!(
+                "Built-in WGSL Shader Library ({} Presets)",
+                BUILTIN_SHADERS.len()
+            ));
+            if let Some(ref session) = self.try_on.clone() {
+                ui.horizontal(|ui| {
+                    badge_pill(
+                        ui,
+                        &format!(
+                            "Previewing '{}' · reverts to '{}' in {:.0}s",
+                            session.preview_wallpaper,
+                            session.previous_wallpaper,
+                            session.remaining_secs.max(0.0)
+                        ),
+                        Color32::from_rgb(251, 191, 36),
+                    );
+                    if ui.button("Keep").clicked() {
+                        self.try_on = None;
+                        self.status_toast = Some("Kept previewed wallpaper.".to_string());
+                    }
+                    if ui.button("Revert Now").clicked() {
+                        let prev = session.previous_wallpaper.clone();
+                        self.active_shader_preset = prev.clone();
+                        self.config.wallpaper.active_wallpaper = Some(format!("core.{prev}"));
+                        self.monitor_wallpapers.set_shader(None, &prev);
+                        self.try_on = None;
+                        force_refresh = true;
+                        self.status_toast = Some(format!("Reverted to '{prev}'."));
+                    }
+                });
+            }
             ui.horizontal_wrapped(|ui| {
                 for s in BUILTIN_SHADERS {
                     if ui
@@ -1300,6 +1402,23 @@ impl PargetHubApp {
                         self.active_shader_preset = s.id.to_string();
                         self.config.wallpaper.active_wallpaper = Some(format!("core.{}", s.id));
                         self.monitor_wallpapers.set_shader(None, s.id);
+                        self.try_on = None;
+                        force_refresh = true;
+                    }
+                }
+                if ui.button("Try Next (60s)").clicked() {
+                    let prev = self.active_shader_preset.clone();
+                    if let Some(next_id) =
+                        self.playlist_player.next(&self.config.wallpaper.playlist)
+                    {
+                        self.active_shader_preset = next_id.clone();
+                        self.config.wallpaper.active_wallpaper = Some(format!("core.{next_id}"));
+                        self.monitor_wallpapers.set_shader(None, &next_id);
+                        self.try_on = Some(TryOnDesktopSession::start(
+                            prev,
+                            next_id,
+                            TryOnDesktopSession::DEFAULT_DURATION_SECS,
+                        ));
                         force_refresh = true;
                     }
                 }
@@ -1316,7 +1435,8 @@ impl PargetHubApp {
                 || now.duration_since(self.last_shader_preview) >= Duration::from_millis(120)
             {
                 self.last_shader_preview = now;
-                let t = self.start_time.elapsed().as_secs_f32();
+                let t =
+                    self.start_time.elapsed().as_secs_f32() * self.config.wallpaper.playback_speed;
                 let u = ShaderUniforms::new(
                     192.0,
                     108.0,
@@ -1325,7 +1445,8 @@ impl PargetHubApp {
                     t,
                     self.measures.spectrum.as_ref(),
                 );
-                let img = render_shader_cpu_image(&self.active_shader_preset, 192, 108, u);
+                let raw = render_shader_cpu_image(&self.active_shader_preset, 192, 108, u);
+                let img = apply_adjustments(&raw, &self.config.wallpaper.adjustments);
                 let color_img = egui::ColorImage::from_rgb(
                     [img.width() as usize, img.height() as usize],
                     img.as_raw(),
@@ -1371,8 +1492,99 @@ impl PargetHubApp {
         });
 
         ui.add_space(10.0);
+        ui.horizontal_top(|ui| {
+            card_frame(ui, |ui| {
+                ui.heading("Color, Flip & Fit");
+                let adj = &mut self.config.wallpaper.adjustments;
+                ui.add(egui::Slider::new(&mut adj.brightness, 0.2..=2.0).text("Brightness"));
+                ui.add(egui::Slider::new(&mut adj.contrast, 0.2..=2.0).text("Contrast"));
+                ui.add(egui::Slider::new(&mut adj.saturation, 0.0..=2.5).text("Saturation"));
+                ui.add(egui::Slider::new(&mut adj.hue_shift_deg, -180.0..=180.0).text("Hue °"));
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut adj.flip_horizontal, "Flip H");
+                    ui.checkbox(&mut adj.flip_vertical, "Flip V");
+                });
+                egui::ComboBox::from_label("Fit")
+                    .selected_text(format!("{:?}", adj.fit))
+                    .show_ui(ui, |ui| {
+                        for fit in [
+                            WallpaperFit::Fill,
+                            WallpaperFit::Fit,
+                            WallpaperFit::Stretch,
+                            WallpaperFit::Center,
+                            WallpaperFit::Tile,
+                        ] {
+                            ui.selectable_value(&mut adj.fit, fit, format!("{fit:?}"));
+                        }
+                    });
+                if ui.button("Reset Adjustments").clicked() {
+                    *adj = WallpaperAdjustments::default();
+                }
+            });
+
+            card_frame(ui, |ui| {
+                ui.heading("Playlists & Hotkeys");
+                ui.checkbox(
+                    &mut self.config.wallpaper.playlist.enabled,
+                    "Auto-rotate playlist",
+                );
+                ui.checkbox(&mut self.config.wallpaper.playlist.shuffle, "Shuffle order");
+                ui.add(
+                    egui::Slider::new(&mut self.config.wallpaper.playlist.interval_secs, 10..=3600)
+                        .text("Interval (s)"),
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Prev").clicked()
+                        && let Some(prev_id) =
+                            self.playlist_player.prev(&self.config.wallpaper.playlist)
+                    {
+                        self.active_shader_preset = prev_id.clone();
+                        self.config.wallpaper.active_wallpaper = Some(format!("core.{prev_id}"));
+                        self.monitor_wallpapers.set_shader(None, &prev_id);
+                    }
+                    if ui.button("Next Wallpaper").clicked()
+                        && let Some(next_id) =
+                            self.playlist_player.next(&self.config.wallpaper.playlist)
+                    {
+                        self.active_shader_preset = next_id.clone();
+                        self.config.wallpaper.active_wallpaper = Some(format!("core.{next_id}"));
+                        self.monitor_wallpapers.set_shader(None, &next_id);
+                    }
+                });
+                ui.separator();
+                ui.label(
+                    RichText::new("Ctrl+Alt+P Pause  ·  Ctrl+Alt+M Mute  ·  Ctrl+Alt+N Next")
+                        .size(11.0)
+                        .color(Color32::from_rgb(148, 163, 184)),
+                );
+                ui.checkbox(
+                    &mut self.config.wallpaper.match_media_accent,
+                    "Match UI accent to active media",
+                );
+            });
+        });
+
+        ui.add_space(10.0);
         card_frame(ui, |ui| {
-            ui.heading("Smart Pause & Multi-Monitor Rules");
+            ui.heading("Smart Pause, Hybrid GPU & Multi-Monitor");
+            ui.horizontal(|ui| {
+                ui.label("GPU:");
+                ui.selectable_value(
+                    &mut self.config.wallpaper.gpu_preference,
+                    GpuPreference::Integrated,
+                    "Integrated (0% dGPU)",
+                );
+                ui.selectable_value(
+                    &mut self.config.wallpaper.gpu_preference,
+                    GpuPreference::Auto,
+                    "Auto",
+                );
+                ui.selectable_value(
+                    &mut self.config.wallpaper.gpu_preference,
+                    GpuPreference::Discrete,
+                    "Discrete",
+                );
+            });
             ui.horizontal(|ui| {
                 ui.selectable_value(
                     &mut self.config.wallpaper.monitor_mode,
@@ -1408,6 +1620,10 @@ impl PargetHubApp {
             ui.checkbox(&mut rules.pause_on_fullscreen, "Pause on Fullscreen app");
             ui.checkbox(&mut rules.pause_on_maximized, "Pause on Maximized window");
             ui.checkbox(&mut rules.per_monitor_pause, "Per-monitor pause scope");
+            ui.checkbox(
+                &mut rules.pause_on_other_audio,
+                "Pause on other audio playing",
+            );
             ui.checkbox(&mut rules.pause_on_battery, "Pause on Battery power");
             ui.checkbox(&mut rules.pause_on_battery_saver, "Pause on Battery Saver");
             ui.checkbox(&mut rules.pause_on_rdp, "Pause on Remote Desktop (RDP)");

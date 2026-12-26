@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use worker_wallpaper::{BUILTIN_SHADERS, DEFAULT_AURORA_WGSL};
+use worker_wallpaper::{BUILTIN_SHADERS, DEFAULT_AURORA_WGSL, PlaylistPlayer, compare_image_files};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -111,6 +111,19 @@ enum Commands {
         #[command(subcommand)]
         action: UpdaterAction,
     },
+    /// Compare two rendered frames (MAE/RMSE/max diff) and optionally save a highlighted diff PNG.
+    Compare {
+        /// Reference image path.
+        reference: PathBuf,
+        /// Actual rendered image path.
+        actual: PathBuf,
+        /// Optional path to write highlighted diff PNG.
+        #[arg(long)]
+        diff_out: Option<PathBuf>,
+        /// Maximum acceptable RMSE before returning exit code 1.
+        #[arg(long, default_value_t = 2.0)]
+        rmse_threshold: f32,
+    },
     /// Immediately restore the stock Windows taskbar (`Ctrl+Alt+Shift+R`).
     PanicRestore,
     /// Output live hardware sensor, Recycle Bin, FFT, and backend diagnostics as JSON.
@@ -129,6 +142,8 @@ enum WallpaperAction {
     Pause,
     /// Resume live wallpapers.
     Resume,
+    /// Advance to the next wallpaper in the configured playlist.
+    Next,
     /// List all built-in WGSL shader wallpaper presets.
     List,
 }
@@ -375,6 +390,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 cfg.save_to_path(&cfg_path)?;
                 let _ = try_send_default(IpcCommand::WallpaperResume);
                 println!("Live wallpaper resumed.");
+            }
+            WallpaperAction::Next => {
+                let mut player = PlaylistPlayer::new(0x5041_5247);
+                if let Some(current) = cfg.wallpaper.active_wallpaper.as_deref()
+                    && let Some(pos) = cfg
+                        .wallpaper
+                        .playlist
+                        .items
+                        .iter()
+                        .position(|id| current.ends_with(id))
+                {
+                    player.index = pos;
+                }
+                if let Some(next_id) = player.next(&cfg.wallpaper.playlist) {
+                    cfg.wallpaper.active_wallpaper = Some(format!("core.{next_id}"));
+                    cfg.wallpaper.enabled = true;
+                    cfg.save_to_path(&cfg_path)?;
+                    let live = try_send_default(IpcCommand::WallpaperSet {
+                        path: next_id.clone(),
+                        monitor: None,
+                    })
+                    .is_some();
+                    println!("Switched to next playlist wallpaper '{next_id}' (live_ipc: {live}).");
+                } else {
+                    println!("Wallpaper playlist is empty.");
+                }
             }
             WallpaperAction::List => {
                 for s in BUILTIN_SHADERS {
@@ -646,6 +687,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 println!("Update manifest signature VALID for v{}", m.version);
             }
         },
+        Commands::Compare {
+            reference,
+            actual,
+            diff_out,
+            rmse_threshold,
+        } => {
+            let report =
+                compare_image_files(&reference, &actual, diff_out.as_deref(), rmse_threshold)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            if !report.passed {
+                std::process::exit(1);
+            }
+        }
         Commands::PanicRestore => {
             let _ = try_send_default(IpcCommand::PanicRestoreTaskbar);
             win_bridge::restore_stock_taskbar_raw()?;

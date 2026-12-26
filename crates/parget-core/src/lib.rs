@@ -23,9 +23,10 @@ pub use branding::{
     TAGLINE,
 };
 pub use config::{
-    AccessibilityConfig, DockConfig, DockMode, IslandConfig, IslandMode, LockscreenConfig,
-    MultiMonitorMode, PargetConfig, Profile, ProfileTrigger, SmartPauseRules, SurfaceMaterial,
-    ThemeConfig, UiMode, WallpaperConfig, WidgetConfig,
+    AccessibilityConfig, DockConfig, DockMode, GpuPreference, IslandConfig, IslandMode,
+    LockscreenConfig, MultiMonitorMode, PargetConfig, Profile, ProfileTrigger, SmartPauseRules,
+    SurfaceMaterial, ThemeConfig, UiMode, WallpaperAdjustments, WallpaperConfig, WallpaperFit,
+    WallpaperPlaylist, WidgetConfig,
 };
 pub use error::{PargetError, Result};
 pub use i18n::Localizer;
