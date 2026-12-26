@@ -1,13 +1,13 @@
-//! Clean-room wallpaper UX & verification helpers inspired by `frame-rust`:
+//! Wallpaper UX & visual verification helpers:
 //! - [`TryOnDesktopSession`]: 60-second temporary preview with automatic revert.
 //! - [`PlaylistPlayer`]: timed rotation and deterministic shuffle across wallpaper lists.
 //! - [`apply_adjustments`]: per-wallpaper brightness, contrast, saturation, hue shift, and flip.
 //! - [`compare_images`] / [`compare_image_files`]: visual regression diffing with diff PNG output.
 
 use image::{Rgb, RgbImage};
-use parget_core::{WallpaperAdjustments, WallpaperPlaylist};
+use parget_core::{WallpaperAdjustments, WallpaperFit, WallpaperPlaylist};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Temporary "Try on Desktop" preview session that automatically reverts if not kept.
 #[derive(Debug, Clone, PartialEq)]
@@ -298,6 +298,186 @@ pub fn compare_image_files(
     Ok(report)
 }
 
+/// Asset kind discovered while scanning a local wallpaper directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WallpaperAssetKind {
+    /// Static raster image (`png`, `jpg`, `jpeg`, `webp`, `bmp`).
+    Image,
+    /// Looping video asset (`mp4`, `webm`, `mkv`, `mov`, `gif`).
+    Video,
+    /// WGSL shader source (`.wgsl`).
+    Shader,
+    /// Packaged Parget wallpaper bundle (`.pgwall`).
+    Package,
+}
+
+/// Discovered wallpaper file entry returned by [`scan_wallpaper_folder`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScannedWallpaperEntry {
+    /// Display name derived from file stem.
+    pub name: String,
+    /// Absolute or resolved file path.
+    pub path: PathBuf,
+    /// Detected wallpaper kind.
+    pub kind: WallpaperAssetKind,
+    /// File size in bytes.
+    pub size_bytes: u64,
+}
+
+/// Scans a directory for supported wallpaper assets (bounded to `max_entries`).
+#[must_use]
+pub fn scan_wallpaper_folder(dir: &Path, max_entries: usize) -> Vec<ScannedWallpaperEntry> {
+    let limit = max_entries.clamp(1, 2000);
+    let Ok(read_dir) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut results = Vec::new();
+    for entry in read_dir.flatten() {
+        if results.len() >= limit {
+            break;
+        }
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        let kind = match ext.as_str() {
+            "png" | "jpg" | "jpeg" | "webp" | "bmp" => WallpaperAssetKind::Image,
+            "mp4" | "webm" | "mkv" | "mov" | "gif" => WallpaperAssetKind::Video,
+            "wgsl" => WallpaperAssetKind::Shader,
+            "pgwall" => WallpaperAssetKind::Package,
+            _ => continue,
+        };
+        let name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("wallpaper")
+            .to_string();
+        let size_bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        results.push(ScannedWallpaperEntry {
+            name,
+            path,
+            kind,
+            size_bytes,
+        });
+    }
+    results.sort_by_key(|a| a.name.to_lowercase());
+    results
+}
+
+/// Fits a source RGB frame into target monitor dimensions using the configured [`WallpaperFit`].
+#[must_use]
+pub fn apply_wallpaper_fit(
+    img: &RgbImage,
+    target_w: u32,
+    target_h: u32,
+    fit: WallpaperFit,
+) -> RgbImage {
+    let tw = target_w.max(1);
+    let th = target_h.max(1);
+    let (sw, sh) = img.dimensions();
+    if sw == 0 || sh == 0 {
+        return RgbImage::new(tw, th);
+    }
+    if sw == tw
+        && sh == th
+        && matches!(
+            fit,
+            WallpaperFit::Fill | WallpaperFit::Fit | WallpaperFit::Stretch | WallpaperFit::Center
+        )
+    {
+        return img.clone();
+    }
+
+    let mut out = RgbImage::from_pixel(tw, th, Rgb([10, 12, 18]));
+    match fit {
+        WallpaperFit::Tile => {
+            for y in 0..th {
+                let sy = y % sh;
+                for x in 0..tw {
+                    out.put_pixel(x, y, *img.get_pixel(x % sw, sy));
+                }
+            }
+        }
+        WallpaperFit::Center => {
+            let ox = (tw as i64 - sw as i64) / 2;
+            let oy = (th as i64 - sh as i64) / 2;
+            for y in 0..th {
+                let sy = y as i64 - oy;
+                if sy < 0 || sy >= sh as i64 {
+                    continue;
+                }
+                for x in 0..tw {
+                    let sx = x as i64 - ox;
+                    if sx < 0 || sx >= sw as i64 {
+                        continue;
+                    }
+                    out.put_pixel(x, y, *img.get_pixel(sx as u32, sy as u32));
+                }
+            }
+        }
+        WallpaperFit::Stretch => {
+            for y in 0..th {
+                let sy =
+                    ((u64::from(y) * u64::from(sh)) / u64::from(th)).min(u64::from(sh - 1)) as u32;
+                for x in 0..tw {
+                    let sx = ((u64::from(x) * u64::from(sw)) / u64::from(tw)).min(u64::from(sw - 1))
+                        as u32;
+                    out.put_pixel(x, y, *img.get_pixel(sx, sy));
+                }
+            }
+        }
+        WallpaperFit::Fit => {
+            let scale = (tw as f64 / sw as f64).min(th as f64 / sh as f64);
+            let rw = ((sw as f64 * scale).round() as u32).clamp(1, tw);
+            let rh = ((sh as f64 * scale).round() as u32).clamp(1, th);
+            let ox = (tw - rw) / 2;
+            let oy = (th - rh) / 2;
+            for y in 0..rh {
+                let sy =
+                    ((u64::from(y) * u64::from(sh)) / u64::from(rh)).min(u64::from(sh - 1)) as u32;
+                for x in 0..rw {
+                    let sx = ((u64::from(x) * u64::from(sw)) / u64::from(rw)).min(u64::from(sw - 1))
+                        as u32;
+                    out.put_pixel(ox + x, oy + y, *img.get_pixel(sx, sy));
+                }
+            }
+        }
+        WallpaperFit::Fill => {
+            let scale = (tw as f64 / sw as f64).max(th as f64 / sh as f64);
+            let crop_w = ((tw as f64 / scale).round() as u32).clamp(1, sw);
+            let crop_h = ((th as f64 / scale).round() as u32).clamp(1, sh);
+            let ox = (sw - crop_w) / 2;
+            let oy = (sh - crop_h) / 2;
+            for y in 0..th {
+                let sy = ox_add(
+                    oy,
+                    ((u64::from(y) * u64::from(crop_h)) / u64::from(th)) as u32,
+                    sh - 1,
+                );
+                for x in 0..tw {
+                    let sx = ox_add(
+                        ox,
+                        ((u64::from(x) * u64::from(crop_w)) / u64::from(tw)) as u32,
+                        sw - 1,
+                    );
+                    out.put_pixel(x, y, *img.get_pixel(sx, sy));
+                }
+            }
+        }
+    }
+    out
+}
+
+#[inline]
+fn ox_add(base: u32, offset: u32, max_idx: u32) -> u32 {
+    base.saturating_add(offset).min(max_idx)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,5 +534,39 @@ mod tests {
         let (diff, _) = compare_images(&img, &flipped, 2, 1.0);
         assert!(!diff.passed);
         assert_eq!(diff.diff_pixels, 2);
+    }
+
+    #[test]
+    fn fit_modes_produce_target_dimensions_and_tile() {
+        let mut src = RgbImage::from_pixel(4, 2, Rgb([10, 20, 30]));
+        src.put_pixel(0, 0, Rgb([240, 100, 50]));
+        let tiled = apply_wallpaper_fit(&src, 8, 4, WallpaperFit::Tile);
+        assert_eq!(tiled.dimensions(), (8, 4));
+        assert_eq!(*tiled.get_pixel(4, 2), Rgb([240, 100, 50]));
+
+        let fitted = apply_wallpaper_fit(&src, 8, 8, WallpaperFit::Fit);
+        assert_eq!(fitted.dimensions(), (8, 8));
+        assert_eq!(*fitted.get_pixel(0, 0), Rgb([10, 12, 18])); // letterbox
+
+        let filled = apply_wallpaper_fit(&src, 8, 8, WallpaperFit::Fill);
+        assert_eq!(filled.dimensions(), (8, 8));
+    }
+
+    #[test]
+    fn scan_wallpaper_folder_filters_supported_assets() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("alpha.png"), b"png").expect("write");
+        std::fs::write(dir.path().join("beta.wgsl"), b"@fragment").expect("write");
+        std::fs::write(dir.path().join("gamma.mp4"), b"mp4").expect("write");
+        std::fs::write(dir.path().join("delta.pgwall"), b"zip").expect("write");
+        std::fs::write(dir.path().join("ignore.txt"), b"txt").expect("write");
+
+        let found = scan_wallpaper_folder(dir.path(), 50);
+        assert_eq!(found.len(), 4);
+        assert_eq!(found[0].name, "alpha");
+        assert_eq!(found[0].kind, WallpaperAssetKind::Image);
+        assert_eq!(found[1].kind, WallpaperAssetKind::Shader);
+        assert_eq!(found[2].kind, WallpaperAssetKind::Package);
+        assert_eq!(found[3].kind, WallpaperAssetKind::Video);
     }
 }

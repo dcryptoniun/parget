@@ -182,6 +182,20 @@ pub struct IslandConfig {
     pub offset_x: f32,
     /// Vertical offset from top edge in pixels.
     pub offset_y: f32,
+    /// Screen anchor location.
+    pub position: crate::shell_config::IslandPosition,
+    /// Width scale multiplier (`0.75..=1.5`).
+    pub width_scale: f32,
+    /// Height scale multiplier (`0.75..=1.5`).
+    pub height_scale: f32,
+    /// Corner radius override (`4.0..=32.0`).
+    pub corner_radius: f32,
+    /// Surface opacity (`0.3..=1.0`).
+    pub opacity: f32,
+    /// Show live audio visualizer bars inside compact/expanded Island.
+    pub show_visualizer: bool,
+    /// Show subtle clock inside idle Island.
+    pub show_clock_when_idle: bool,
 }
 
 impl Default for IslandConfig {
@@ -201,6 +215,13 @@ impl Default for IslandConfig {
             module_notes: true,
             offset_x: 0.0,
             offset_y: 8.0,
+            position: crate::shell_config::IslandPosition::TopCenter,
+            width_scale: 1.0,
+            height_scale: 1.0,
+            corner_radius: 19.0,
+            opacity: 0.94,
+            show_visualizer: true,
+            show_clock_when_idle: true,
         }
     }
 }
@@ -238,12 +259,30 @@ pub struct DockConfig {
     pub enabled: bool,
     /// Layout mode.
     pub mode: DockMode,
+    /// Screen edge anchor (`bottom`, `top`, `left`, `right`).
+    pub position: crate::shell_config::DockPosition,
     /// Whether to hide stock `Shell_TrayWnd` (always guarded by `TaskbarGuard`).
     pub hide_stock_taskbar: bool,
     /// Base icon size in logical pixels.
     pub icon_size: f32,
     /// Spring magnification multiplier (1.0 = disabled, up to 2.0).
     pub magnification: f32,
+    /// Gap between adjacent dock icons in logical pixels.
+    pub icon_gap_px: f32,
+    /// Inner container padding in logical pixels.
+    pub padding_px: f32,
+    /// Corner radius in logical pixels.
+    pub corner_radius: f32,
+    /// Surface opacity (`0.2..=1.0`).
+    pub opacity: f32,
+    /// Show running indicator dots under active apps.
+    pub show_running_dot: bool,
+    /// Show app labels on hover.
+    pub show_labels_on_hover: bool,
+    /// Delay in milliseconds before auto-hiding.
+    pub auto_hide_delay_ms: u32,
+    /// Optionally hide Windows desktop icons for a minimal desk.
+    pub hide_desktop_icons: bool,
     /// Reserve screen work area using `SHAppBarMessage`.
     pub reserve_appbar_space: bool,
     /// Context-aware material rules.
@@ -263,9 +302,18 @@ impl Default for DockConfig {
         Self {
             enabled: true,
             mode: DockMode::GlassDock,
+            position: crate::shell_config::DockPosition::Bottom,
             hide_stock_taskbar: false,
             icon_size: 48.0,
             magnification: 1.45,
+            icon_gap_px: 8.0,
+            padding_px: 10.0,
+            corner_radius: 16.0,
+            opacity: 0.88,
+            show_running_dot: true,
+            show_labels_on_hover: true,
+            auto_hide_delay_ms: 400,
+            hide_desktop_icons: false,
             reserve_appbar_space: true,
             materials: ContextualMaterials::default(),
             show_twm_workspaces: false,
@@ -286,6 +334,16 @@ pub struct WidgetConfig {
     pub snap_to_grid: bool,
     /// Grid step in logical pixels.
     pub grid_size: f32,
+    /// Show magnetic alignment guides while dragging widgets.
+    pub show_alignment_guides: bool,
+    /// Default corner radius applied to new widgets.
+    pub default_corner_radius: f32,
+    /// Default opacity applied to new widgets (`0.2..=1.0`).
+    pub default_opacity: f32,
+    /// Card border thickness in logical pixels.
+    pub border_thickness: f32,
+    /// Render subtle drop shadows beneath widgets.
+    pub show_shadow: bool,
     /// Keep widgets pinned below normal windows (`Win+D` survival).
     pub survive_show_desktop: bool,
     /// Global click-through lock mode.
@@ -304,6 +362,11 @@ impl Default for WidgetConfig {
             enabled: true,
             snap_to_grid: true,
             grid_size: 16.0,
+            show_alignment_guides: true,
+            default_corner_radius: 12.0,
+            default_opacity: 0.92,
+            border_thickness: 1.0,
+            show_shadow: true,
             survive_show_desktop: true,
             lock_all: false,
             active_skins: vec!["core.system-pulse".to_string()],
@@ -624,6 +687,12 @@ pub struct PargetConfig {
     pub wallpaper: WallpaperConfig,
     /// Lockscreen & Screensaver configuration.
     pub lockscreen: LockscreenConfig,
+    /// Native keyboard-first Power Menu Flyout configuration.
+    pub power_flyout: crate::shell_config::PowerFlyoutConfig,
+    /// Transient system indicator flyouts configuration.
+    pub indicator_flyouts: crate::shell_config::IndicatorFlyoutConfig,
+    /// Optional custom Start Menu replacement configuration.
+    pub start_menu: crate::shell_config::StartMenuConfig,
     /// Enabled plugin IDs.
     pub enabled_plugins: Vec<String>,
     /// Configured profiles.
@@ -649,6 +718,9 @@ impl Default for PargetConfig {
             widgets: WidgetConfig::default(),
             wallpaper: WallpaperConfig::default(),
             lockscreen: LockscreenConfig::default(),
+            power_flyout: crate::shell_config::PowerFlyoutConfig::default(),
+            indicator_flyouts: crate::shell_config::IndicatorFlyoutConfig::default(),
+            start_menu: crate::shell_config::StartMenuConfig::default(),
             enabled_plugins: Vec::new(),
             profiles: builtin_profiles(),
         }
@@ -800,6 +872,47 @@ impl PargetConfig {
         if self.dock.magnification < 1.0 || self.dock.magnification > 2.5 {
             return Err(PargetError::InvalidConfig(
                 "dock.magnification must be between 1.0 and 2.5".to_string(),
+            ));
+        }
+        if !(0.2..=1.0).contains(&self.dock.opacity) {
+            return Err(PargetError::InvalidConfig(
+                "dock.opacity must be between 0.2 and 1.0".to_string(),
+            ));
+        }
+        if !(0.3..=1.0).contains(&self.island.opacity) {
+            return Err(PargetError::InvalidConfig(
+                "island.opacity must be between 0.3 and 1.0".to_string(),
+            ));
+        }
+        if !(0.2..=2.0).contains(&self.wallpaper.adjustments.brightness)
+            || !(0.2..=2.0).contains(&self.wallpaper.adjustments.contrast)
+            || !(0.0..=2.5).contains(&self.wallpaper.adjustments.saturation)
+        {
+            return Err(PargetError::InvalidConfig(
+                "wallpaper.adjustments brightness/contrast/saturation out of bounds".to_string(),
+            ));
+        }
+        if !(0.75..=1.6).contains(&self.power_flyout.size_scale)
+            || !(0.0..=1.0).contains(&self.power_flyout.transparency)
+        {
+            return Err(PargetError::InvalidConfig(
+                "power_flyout size_scale (0.75..=1.6) or transparency (0.0..=1.0) out of bounds"
+                    .to_string(),
+            ));
+        }
+        if !(0.5..=10.0).contains(&self.indicator_flyouts.auto_dismiss_secs)
+            || !(0.3..=1.0).contains(&self.indicator_flyouts.opacity)
+        {
+            return Err(PargetError::InvalidConfig(
+                "indicator_flyouts auto_dismiss_secs or opacity out of bounds".to_string(),
+            ));
+        }
+        if !(420.0..=1100.0).contains(&self.start_menu.width_px)
+            || !(400.0..=860.0).contains(&self.start_menu.height_px)
+            || !(3..=10).contains(&self.start_menu.grid_columns)
+        {
+            return Err(PargetError::InvalidConfig(
+                "start_menu dimensions or grid_columns out of bounds".to_string(),
             ));
         }
         Ok(())

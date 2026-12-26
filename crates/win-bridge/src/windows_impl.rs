@@ -601,3 +601,170 @@ pub fn is_launch_at_login_enabled() -> bool {
     let _ = unsafe { RegCloseKey(key) };
     exists
 }
+
+fn find_desktop_listview() -> Option<HWND> {
+    // SAFETY: read-only traversal of Progman / WorkerW -> SHELLDLL_DefView -> SysListView32.
+    unsafe {
+        if let Ok(progman) = FindWindowW(w!("Progman"), PCWSTR::null())
+            && let Ok(def_view) =
+                FindWindowExW(Some(progman), None, w!("SHELLDLL_DefView"), PCWSTR::null())
+            && !def_view.0.is_null()
+            && let Ok(list) =
+                FindWindowExW(Some(def_view), None, w!("SysListView32"), PCWSTR::null())
+            && !list.0.is_null()
+        {
+            return Some(list);
+        }
+        let mut worker: Option<HWND> = None;
+        while let Ok(w) = FindWindowExW(None, worker, w!("WorkerW"), PCWSTR::null()) {
+            if w.0.is_null() {
+                break;
+            }
+            if let Ok(def_view) =
+                FindWindowExW(Some(w), None, w!("SHELLDLL_DefView"), PCWSTR::null())
+                && !def_view.0.is_null()
+                && let Ok(list) =
+                    FindWindowExW(Some(def_view), None, w!("SysListView32"), PCWSTR::null())
+                && !list.0.is_null()
+            {
+                return Some(list);
+            }
+            worker = Some(w);
+        }
+    }
+    None
+}
+
+/// Shows or hides desktop icons (`SysListView32` under `SHELLDLL_DefView`).
+pub fn set_desktop_icons_visible(visible: bool) -> WinBridgeResult<()> {
+    let hwnd = find_desktop_listview().ok_or_else(|| {
+        WinBridgeError::OsError("Could not locate desktop icon list window".to_string())
+    })?;
+    let cmd = if visible { SW_SHOW } else { SW_HIDE };
+    // SAFETY: toggles visibility of Explorer's icon list window only.
+    unsafe {
+        let _ = ShowWindow(hwnd, cmd);
+    }
+    Ok(())
+}
+
+/// Returns whether desktop icons are currently visible.
+#[must_use]
+pub fn are_desktop_icons_visible() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    find_desktop_listview().is_none_or(|hwnd| unsafe { IsWindowVisible(hwnd) }.as_bool())
+}
+
+/// Queries live toggle states of Caps Lock, Num Lock, and Scroll Lock via `GetKeyState`.
+pub fn query_lock_keys() -> WinBridgeResult<crate::types::LockKeysState> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyState, VK_CAPITAL, VK_NUMLOCK, VK_SCROLL,
+    };
+    // SAFETY: GetKeyState has no preconditions; low bit indicates toggle state.
+    unsafe {
+        Ok(crate::types::LockKeysState {
+            caps_lock: (GetKeyState(i32::from(VK_CAPITAL.0)) & 0x0001) != 0,
+            num_lock: (GetKeyState(i32::from(VK_NUMLOCK.0)) & 0x0001) != 0,
+            scroll_lock: (GetKeyState(i32::from(VK_SCROLL.0)) & 0x0001) != 0,
+        })
+    }
+}
+
+fn enable_shutdown_privilege() -> WinBridgeResult<()> {
+    use windows::Win32::Foundation::LUID;
+    use windows::Win32::Security::{
+        AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
+        SE_SHUTDOWN_NAME, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    // SAFETY: standard OpenProcessToken -> LookupPrivilegeValueW -> AdjustTokenPrivileges flow.
+    unsafe {
+        let mut token = windows::Win32::Foundation::HANDLE::default();
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut token,
+        )
+        .map_err(|e| WinBridgeError::OsError(format!("OpenProcessToken failed: {e}")))?;
+
+        let mut luid = LUID::default();
+        let lookup = LookupPrivilegeValueW(PCWSTR::null(), SE_SHUTDOWN_NAME, &mut luid);
+        if lookup.is_ok() {
+            let tp = TOKEN_PRIVILEGES {
+                PrivilegeCount: 1,
+                Privileges: [LUID_AND_ATTRIBUTES {
+                    Luid: luid,
+                    Attributes: SE_PRIVILEGE_ENABLED,
+                }],
+            };
+            let _ = AdjustTokenPrivileges(token, false, Some(&tp), 0, None, None);
+        }
+        let _ = CloseHandle(token);
+        lookup.map_err(|e| WinBridgeError::OsError(format!("LookupPrivilegeValueW failed: {e}")))
+    }
+}
+
+/// Executes an OS power action using documented Win32 APIs.
+pub fn execute_power_action(action: crate::types::PowerActionKind) -> WinBridgeResult<()> {
+    use crate::types::PowerActionKind;
+    use windows::Win32::System::Power::SetSuspendState;
+    use windows::Win32::System::Shutdown::{
+        EWX_LOGOFF, EWX_REBOOT, EWX_SHUTDOWN, ExitWindowsEx, SHTDN_REASON_MAJOR_OTHER,
+    };
+
+    match action {
+        PowerActionKind::Lock | PowerActionKind::SwitchUser => lock_workstation(),
+        PowerActionKind::Sleep => {
+            // SAFETY: suspends system to RAM without forcing unresponsive apps.
+            if unsafe { SetSuspendState(false, false, false) } {
+                Ok(())
+            } else {
+                Err(WinBridgeError::OsError(
+                    "SetSuspendState(sleep) failed".to_string(),
+                ))
+            }
+        }
+        PowerActionKind::Hibernate => {
+            // SAFETY: suspends system to hibernation file.
+            if unsafe { SetSuspendState(true, false, false) } {
+                Ok(())
+            } else {
+                Err(WinBridgeError::OsError(
+                    "SetSuspendState(hibernate) failed".to_string(),
+                ))
+            }
+        }
+        PowerActionKind::SignOut => {
+            // SAFETY: signs out active user session.
+            unsafe { ExitWindowsEx(EWX_LOGOFF, SHTDN_REASON_MAJOR_OTHER) }
+                .map_err(|e| WinBridgeError::OsError(format!("ExitWindowsEx(LOGOFF) failed: {e}")))
+        }
+        PowerActionKind::Restart => {
+            enable_shutdown_privilege()?;
+            // SAFETY: reboots workstation after acquiring SeShutdownPrivilege.
+            unsafe { ExitWindowsEx(EWX_REBOOT, SHTDN_REASON_MAJOR_OTHER) }
+                .map_err(|e| WinBridgeError::OsError(format!("ExitWindowsEx(REBOOT) failed: {e}")))
+        }
+        PowerActionKind::Shutdown => {
+            enable_shutdown_privilege()?;
+            // SAFETY: shuts down workstation after acquiring SeShutdownPrivilege.
+            unsafe { ExitWindowsEx(EWX_SHUTDOWN, SHTDN_REASON_MAJOR_OTHER) }.map_err(|e| {
+                WinBridgeError::OsError(format!("ExitWindowsEx(SHUTDOWN) failed: {e}"))
+            })
+        }
+        PowerActionKind::RestartToUefi => {
+            let status = std::process::Command::new("shutdown.exe")
+                .args(["/r", "/fw", "/t", "0"])
+                .status()
+                .map_err(|e| WinBridgeError::OsError(format!("shutdown /r /fw failed: {e}")))?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(WinBridgeError::OsError(
+                    "Firmware reboot requires elevation or UEFI support".to_string(),
+                ))
+            }
+        }
+    }
+}

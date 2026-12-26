@@ -5,15 +5,17 @@
 use clap::{Parser, Subcommand};
 use data_engine::{AudioSpectrumAnalyzer, SensorCollector, eval_expression, generate_demo_samples};
 use ed25519_dalek::SigningKey;
+use module_flyouts::{compute_surface_alpha, to_bridge_kind, visible_actions};
 use module_lockscreen::{LockscreenOverlayContent, render_lockscreen_wallpaper};
+use module_startmenu::{BrowserTab, build_quick_look};
 use module_widgets::{SkinLayout, export_pgskin, import_rainmeter_ini, import_rainmeter_rmskin};
 use parget_core::{
     APP_NAME, COMMUNITY_REGISTRY_REPO, Capability, DEFAULT_IPC_PORT, IpcCommand, IpcResponse,
     IpcServer, LEAD_DEVELOPER, MSIX_IDENTITY, PACKAGE_ID, PALETTE_HOTKEY, PANIC_HOTKEY,
-    PROGID_PREFIX, PackageKind, PackageManifest, PaletteEngine, PargetConfig, RegistryIndex,
-    RegistryQuery, STUDIO_NAME, SettingSchema, SuiteBundle, UpdateManifest, apply_suite_pack,
-    build_package, default_ipc_state_path, export_suite_pack, extract_package, inspect_package,
-    sign_manifest, try_send_default, validate_package, verify_manifest_signature,
+    PROGID_PREFIX, PackageKind, PackageManifest, PaletteEngine, PargetConfig, PowerAction,
+    RegistryIndex, RegistryQuery, STUDIO_NAME, SettingSchema, SuiteBundle, UpdateManifest,
+    apply_suite_pack, build_package, default_ipc_state_path, export_suite_pack, extract_package,
+    inspect_package, sign_manifest, try_send_default, validate_package, verify_manifest_signature,
 };
 use plugin_host::{CapabilityGrantSet, LoadedPlugin, PluginHost, PluginRuntime};
 use rand::rngs::OsRng;
@@ -21,7 +23,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use worker_wallpaper::{BUILTIN_SHADERS, DEFAULT_AURORA_WGSL, PlaylistPlayer, compare_image_files};
+use worker_wallpaper::{
+    BUILTIN_SHADERS, DEFAULT_AURORA_WGSL, PlaylistPlayer, compare_image_files,
+    scan_wallpaper_folder,
+};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -51,6 +56,34 @@ enum Commands {
         #[command(subcommand)]
         action: WallpaperAction,
     },
+    /// Trigger or preview keyboard-first Power Menu Flyout actions.
+    Power {
+        /// Action (`lock`, `sleep`, `hibernate`, `restart`, `shutdown`, `sign-out`, `uefi`, `switch-user`).
+        action: String,
+        /// Simulate safely without invoking OS power state transitions.
+        #[arg(long)]
+        dry_run: bool,
+        /// Explicitly confirm destructive actions (`shutdown`, `restart`, `uefi`, `sign-out`).
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Toggle or inspect the Power Menu Flyout and System Indicator Flyouts.
+    Flyout {
+        #[command(subcommand)]
+        action: FlyoutAction,
+    },
+    /// Toggle Parget's optional custom Start Menu or browse a folder via its quick file browser.
+    Startmenu {
+        #[command(subcommand)]
+        action: StartmenuAction,
+    },
+    /// Show, hide, or toggle Windows desktop icons (`SysListView32`).
+    DesktopIcons {
+        /// Mode (`show`, `hide`, `toggle`, `status`).
+        mode: String,
+    },
+    /// Query hardware Caps Lock, Num Lock, and Scroll Lock states.
+    LockKeys,
     /// Manage desktop profiles (Work, Gaming, OLED Night, Battery).
     Profile {
         #[command(subcommand)]
@@ -144,8 +177,36 @@ enum WallpaperAction {
     Resume,
     /// Advance to the next wallpaper in the configured playlist.
     Next,
+    /// Scan a local directory for supported wallpaper assets (`.png`, `.jpg`, `.mp4`, `.wgsl`, `.pgwall`).
+    Scan {
+        dir: PathBuf,
+        #[arg(long, default_value_t = 200)]
+        limit: usize,
+    },
     /// List all built-in WGSL shader wallpaper presets.
     List,
+}
+
+#[derive(Debug, Subcommand)]
+enum FlyoutAction {
+    /// Toggle the Power Menu Flyout on the running Hub via IPC.
+    Power,
+    /// Print current Power Flyout & Indicator Flyout configuration summary as JSON.
+    Status,
+}
+
+#[derive(Debug, Subcommand)]
+enum StartmenuAction {
+    /// Toggle the custom Start Menu overlay on the running Hub via IPC.
+    Toggle,
+    /// List entries or peek archive contents using the fast bounded Quick File Browser.
+    Browse {
+        path: PathBuf,
+        #[arg(long)]
+        show_hidden: bool,
+        #[arg(long)]
+        preview: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -321,6 +382,50 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             data: None,
                         }
                     }
+                    IpcCommand::WallpaperNext => {
+                        let mut player = PlaylistPlayer::new(0x5041_5247);
+                        if let Some(next_id) = player.next(&guard.wallpaper.playlist) {
+                            guard.wallpaper.active_wallpaper = Some(format!("core.{next_id}"));
+                            guard.wallpaper.enabled = true;
+                            let _ = guard.save_to_path(&cfg_path_clone);
+                            IpcResponse::Ok {
+                                message: format!("next wallpaper '{next_id}'"),
+                                data: None,
+                            }
+                        } else {
+                            IpcResponse::Ok {
+                                message: "playlist empty".to_string(),
+                                data: None,
+                            }
+                        }
+                    }
+                    IpcCommand::WallpaperMuteToggle => {
+                        guard.wallpaper.mute_audio = !guard.wallpaper.mute_audio;
+                        let muted = guard.wallpaper.mute_audio;
+                        let _ = guard.save_to_path(&cfg_path_clone);
+                        IpcResponse::Ok {
+                            message: format!("wallpaper mute_audio = {muted}"),
+                            data: Some(serde_json::json!({ "muted": muted })),
+                        }
+                    }
+                    IpcCommand::ToggleDesktopIcons => {
+                        let next = !win_bridge::are_desktop_icons_visible();
+                        let _ = win_bridge::set_desktop_icons_visible(next);
+                        guard.dock.hide_desktop_icons = !next;
+                        let _ = guard.save_to_path(&cfg_path_clone);
+                        IpcResponse::Ok {
+                            message: format!("desktop icons visible = {next}"),
+                            data: Some(serde_json::json!({ "visible": next })),
+                        }
+                    }
+                    IpcCommand::PowerFlyoutToggle => IpcResponse::Ok {
+                        message: "power flyout toggle queued".to_string(),
+                        data: None,
+                    },
+                    IpcCommand::StartMenuToggle => IpcResponse::Ok {
+                        message: "start menu toggle queued".to_string(),
+                        data: None,
+                    },
                     IpcCommand::ProfileLoad { id } => match guard.apply_profile(&id) {
                         Ok(p) => {
                             let _ = guard.save_to_path(&cfg_path_clone);
@@ -417,12 +522,154 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     println!("Wallpaper playlist is empty.");
                 }
             }
+            WallpaperAction::Scan { dir, limit } => {
+                let entries = scan_wallpaper_folder(&dir, limit);
+                println!("{}", serde_json::to_string_pretty(&entries)?);
+            }
             WallpaperAction::List => {
                 for s in BUILTIN_SHADERS {
                     println!("{:<18} {} — {}", s.id, s.name, s.description);
                 }
             }
         },
+        Commands::Power {
+            action,
+            dry_run,
+            yes,
+        } => {
+            let parsed = match action.trim().to_ascii_lowercase().as_str() {
+                "lock" => PowerAction::Lock,
+                "sleep" => PowerAction::Sleep,
+                "hibernate" => PowerAction::Hibernate,
+                "restart" | "reboot" => PowerAction::Restart,
+                "shutdown" | "poweroff" => PowerAction::Shutdown,
+                "sign-out" | "signout" | "logout" => PowerAction::SignOut,
+                "uefi" | "bios" | "restart-to-uefi" => PowerAction::RestartToUefi,
+                "switch-user" | "switch" => PowerAction::SwitchUser,
+                other => return Err(format!("Unknown power action '{other}'").into()),
+            };
+            if parsed.is_destructive() && !dry_run && !yes {
+                return Err(format!(
+                    "Action '{}' is destructive. Re-run with --yes to execute or --dry-run to preview.",
+                    parsed.label()
+                )
+                .into());
+            }
+            if dry_run || cfg.power_flyout.preview_only {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "action": parsed.label(),
+                        "dry_run": true,
+                        "preview_only": cfg.power_flyout.preview_only,
+                        "executed": false,
+                    }))?
+                );
+            } else {
+                win_bridge::execute_power_action(to_bridge_kind(parsed))?;
+                println!("Executed power action '{}'.", parsed.label());
+            }
+        }
+        Commands::Flyout { action } => match action {
+            FlyoutAction::Power => {
+                let live = try_send_default(IpcCommand::PowerFlyoutToggle).is_some();
+                println!("Power flyout toggle sent (live_ipc: {live}).");
+            }
+            FlyoutAction::Status => {
+                let alpha = compute_surface_alpha(
+                    cfg.power_flyout.transparency,
+                    cfg.power_flyout.blur_enabled,
+                    cfg.accessibility.high_contrast,
+                );
+                let visible: Vec<_> = visible_actions(&cfg.power_flyout)
+                    .into_iter()
+                    .map(PowerAction::label)
+                    .collect();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "power_flyout": {
+                            "enabled": cfg.power_flyout.enabled,
+                            "shortcut": cfg.power_flyout.shortcut,
+                            "position": cfg.power_flyout.position,
+                            "layout": cfg.power_flyout.layout,
+                            "keep_loaded": cfg.power_flyout.keep_loaded,
+                            "preview_only": cfg.power_flyout.preview_only,
+                            "computed_surface_alpha": alpha,
+                            "visible_actions": visible,
+                        },
+                        "indicator_flyouts": cfg.indicator_flyouts,
+                    }))?
+                );
+            }
+        },
+        Commands::Startmenu { action } => match action {
+            StartmenuAction::Toggle => {
+                let live = try_send_default(IpcCommand::StartMenuToggle).is_some();
+                println!("Start menu toggle sent (live_ipc: {live}).");
+            }
+            StartmenuAction::Browse {
+                path,
+                show_hidden,
+                preview,
+            } => {
+                if preview {
+                    let ql = build_quick_look(&path);
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "title": ql.title,
+                            "badge": ql.badge,
+                            "size": ql.size_label,
+                            "snippet": ql.snippet,
+                        }))?
+                    );
+                } else {
+                    let tab = BrowserTab::open(path, show_hidden);
+                    if let Some(err) = tab.last_error {
+                        return Err(err.into());
+                    }
+                    println!("{}", serde_json::to_string_pretty(&tab.entries)?);
+                }
+            }
+        },
+        Commands::DesktopIcons { mode } => match mode.trim().to_ascii_lowercase().as_str() {
+            "show" => {
+                win_bridge::set_desktop_icons_visible(true)?;
+                cfg.dock.hide_desktop_icons = false;
+                cfg.save_to_path(&cfg_path)?;
+                println!("Desktop icons visible: true");
+            }
+            "hide" => {
+                win_bridge::set_desktop_icons_visible(false)?;
+                cfg.dock.hide_desktop_icons = true;
+                cfg.save_to_path(&cfg_path)?;
+                println!("Desktop icons visible: false");
+            }
+            "toggle" => {
+                let next = !win_bridge::are_desktop_icons_visible();
+                win_bridge::set_desktop_icons_visible(next)?;
+                cfg.dock.hide_desktop_icons = !next;
+                cfg.save_to_path(&cfg_path)?;
+                let _ = try_send_default(IpcCommand::ToggleDesktopIcons);
+                println!("Desktop icons visible: {next}");
+            }
+            "status" => {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "visible": win_bridge::are_desktop_icons_visible(),
+                    }))?
+                );
+            }
+            other => {
+                return Err(format!("Unknown mode '{other}' (use show/hide/toggle/status)").into());
+            }
+        },
+        Commands::LockKeys => {
+            let state = win_bridge::query_lock_keys()?;
+            println!("{}", serde_json::to_string_pretty(&state)?);
+        }
         Commands::Profile { action } => match action {
             ProfileAction::List => {
                 for p in &cfg.profiles {

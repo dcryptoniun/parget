@@ -21,9 +21,9 @@ use windows_impl as platform;
 pub use file_assoc::{FileAssociationSpec, pg_file_associations};
 pub use guard::{TaskbarGuard, install_panic_restore_hook, is_taskbar_hidden};
 pub use types::{
-    AppBarEdge, DesktopHostMode, ForegroundAppInfo, MonitorInfo, PowerStatus, Rect, RecycleBinInfo,
-    TaskbarAccentState, TaskbarAppearance, WinBridgeError, WinBridgeResult, WindowBackdrop,
-    WorkerParentHandle,
+    AppBarEdge, DesktopHostMode, ForegroundAppInfo, LockKeysState, MonitorInfo, PowerActionKind,
+    PowerStatus, Rect, RecycleBinInfo, TaskbarAccentState, TaskbarAppearance, WinBridgeError,
+    WinBridgeResult, WindowBackdrop, WorkerParentHandle,
 };
 
 /// Enumerates connected displays and work areas.
@@ -152,6 +152,27 @@ pub fn set_launch_at_login(enabled: bool, exe_path: &str) -> WinBridgeResult<()>
 #[must_use]
 pub fn is_launch_at_login_enabled() -> bool {
     platform::is_launch_at_login_enabled()
+}
+
+/// Shows or hides desktop icons (`SysListView32` under `SHELLDLL_DefView`).
+pub fn set_desktop_icons_visible(visible: bool) -> WinBridgeResult<()> {
+    platform::set_desktop_icons_visible(visible)
+}
+
+/// Returns whether desktop icons are currently visible.
+#[must_use]
+pub fn are_desktop_icons_visible() -> bool {
+    platform::are_desktop_icons_visible()
+}
+
+/// Queries live toggle states of Caps Lock, Num Lock, and Scroll Lock.
+pub fn query_lock_keys() -> WinBridgeResult<LockKeysState> {
+    platform::query_lock_keys()
+}
+
+/// Executes an OS power action (`Lock`, `Sleep`, `Hibernate`, `Restart`, `Shutdown`, `SignOut`, `RestartToUefi`, `SwitchUser`).
+pub fn execute_power_action(action: PowerActionKind) -> WinBridgeResult<()> {
+    platform::execute_power_action(action)
 }
 
 /// Updates the native Windows lockscreen wallpaper image via WinRT

@@ -6,6 +6,8 @@ app-package-id = com.mayank.parget
 safe-mode-banner = Safe Mode active: dock hiding, plugins, and autostart wallpapers are paused.
 
 nav-overview = Overview
+nav-start-menu = Start Menu
+nav-flyouts = Flyouts
 nav-island = Live Island
 nav-dock = Dock & Bar
 nav-widgets = Widgets

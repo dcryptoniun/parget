@@ -2,7 +2,9 @@
 //! `parget-hub` — 100% Native Rust Control Hub binary (Zero WebView, Zero Electron).
 
 mod app;
+mod components;
 mod theme;
+mod views;
 
 use app::PargetHubApp;
 use clap::Parser;

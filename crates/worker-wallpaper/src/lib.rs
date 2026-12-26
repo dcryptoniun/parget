@@ -10,16 +10,17 @@ pub mod effects;
 pub mod shaders;
 
 pub use desktop_features::{
-    ImageDiffReport, PlaylistPlayer, TryOnDesktopSession, apply_adjustments, compare_image_files,
-    compare_images,
+    ImageDiffReport, PlaylistPlayer, ScannedWallpaperEntry, TryOnDesktopSession,
+    WallpaperAssetKind, apply_adjustments, apply_wallpaper_fit, compare_image_files,
+    compare_images, scan_wallpaper_folder,
 };
 pub use effects::{
     SlideTransition, SlideshowController, VideoFormat, VideoPlaybackState, blend_frames,
     detect_video_format, render_depth_parallax,
 };
 pub use shaders::{
-    BUILTIN_SHADERS, BuiltinShader, find_builtin_shader, full_wgsl_source, render_shader_cpu_image,
-    validate_wgsl_structure,
+    BUILTIN_SHADERS, BuiltinShader, find_builtin_shader, full_wgsl_source, parse_hex_rgb,
+    render_shader_cpu_image, render_shader_cpu_image_tinted, validate_wgsl_structure,
 };
 
 use anim_engine::{Spring2D, SpringConfig};
@@ -224,7 +225,7 @@ pub struct PauseDecision {
     pub reason: String,
 }
 
-/// Evaluates smart-pause rules including optional `other_audio_playing` state (inspired by `frame-rust`).
+/// Evaluates smart-pause rules including optional `other_audio_playing` state.
 #[must_use]
 pub fn evaluate_smart_pause_with_audio(
     rules: &SmartPauseRules,

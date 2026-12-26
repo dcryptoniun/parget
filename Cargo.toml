@@ -10,6 +10,8 @@ members = [
     "crates/module-dock",
     "crates/module-widgets",
     "crates/module-lockscreen",
+    "crates/module-flyouts",
+    "crates/module-startmenu",
     "crates/ui-hub",
     "crates/worker-wallpaper",
     "crates/worker-screensaver",
@@ -45,6 +47,8 @@ module-island = { path = "crates/module-island" }
 module-dock = { path = "crates/module-dock" }
 module-widgets = { path = "crates/module-widgets" }
 module-lockscreen = { path = "crates/module-lockscreen" }
+module-flyouts = { path = "crates/module-flyouts" }
+module-startmenu = { path = "crates/module-startmenu" }
 worker-wallpaper = { path = "crates/worker-wallpaper" }
 
 # Serialization & config

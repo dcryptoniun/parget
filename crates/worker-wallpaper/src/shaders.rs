@@ -214,6 +214,23 @@ pub fn validate_wgsl_structure(source: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Parses a `#RRGGBB` hex string into normalized linear-ready `[r, g, b]` floats in `0.0..=1.0`.
+#[must_use]
+pub fn parse_hex_rgb(hex: &str) -> Option<[f32; 3]> {
+    let clean = hex.trim().trim_start_matches('#');
+    if clean.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&clean[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&clean[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&clean[4..6], 16).ok()?;
+    Some([
+        f32::from(r) / 255.0,
+        f32::from(g) / 255.0,
+        f32::from(b) / 255.0,
+    ])
+}
+
 /// Renders any built-in shader preset into an RGB image via CPU software fallback.
 #[must_use]
 pub fn render_shader_cpu_image(
@@ -222,9 +239,22 @@ pub fn render_shader_cpu_image(
     height: u32,
     u: ShaderUniforms,
 ) -> RgbImage {
+    render_shader_cpu_image_tinted(shader_id, width, height, u, None)
+}
+
+/// Renders a built-in shader with an optional dynamic dominant accent RGB (`0.0..=1.0`).
+#[must_use]
+pub fn render_shader_cpu_image_tinted(
+    shader_id: &str,
+    width: u32,
+    height: u32,
+    u: ShaderUniforms,
+    accent_rgb: Option<[f32; 3]>,
+) -> RgbImage {
     let w = width.clamp(64, 3840);
     let h = height.clamp(64, 2160);
     let aspect = w as f32 / h as f32;
+    let [ar, ag, ab] = accent_rgb.unwrap_or([0.24, 0.62, 0.90]);
     let mut img = RgbImage::new(w, h);
 
     for (x, y, pixel) in img.enumerate_pixels_mut() {
@@ -372,9 +402,9 @@ pub fn render_shader_cpu_image(
                     0.0
                 };
                 (
-                    0.030 + 0.24 * halo + 0.52 * ring + 0.74 * bar_val + 0.72 * track,
-                    0.036 + 0.62 * halo + 0.56 * ring + 0.90 * bar_val + 0.88 * track,
-                    0.054 + 0.90 * halo + 0.96 * ring + 0.99 * bar_val + 0.98 * track,
+                    0.030 + ar * halo + (0.4 * ar + 0.35) * ring + 0.74 * bar_val + 0.72 * track,
+                    0.036 + ag * halo + (0.4 * ag + 0.30) * ring + 0.90 * bar_val + 0.88 * track,
+                    0.054 + ab * halo + (0.4 * ab + 0.56) * ring + 0.99 * bar_val + 0.98 * track,
                 )
             }
             _ => {

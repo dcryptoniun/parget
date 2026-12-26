@@ -3,6 +3,8 @@
 app-name = Parget
 app-tagline = अपने Windows डेस्कटॉप को निखारें। 100% नेटिव Rust।
 nav-overview = अवलोकन
+nav-start-menu = स्टार्ट मेनू
+nav-flyouts = फ्लाईआउट्स
 nav-island = लाइव आइलैंड
 nav-dock = डॉक और बार
 nav-widgets = विजेट्स

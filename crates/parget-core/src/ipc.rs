@@ -46,6 +46,16 @@ pub enum IpcCommand {
     },
     /// Toggle Quick Command Palette visibility.
     PaletteToggle,
+    /// Toggle native Power Menu Flyout visibility.
+    PowerFlyoutToggle,
+    /// Toggle custom Start Menu visibility.
+    StartMenuToggle,
+    /// Advance to the next wallpaper in the active playlist.
+    WallpaperNext,
+    /// Toggle wallpaper audio mute.
+    WallpaperMuteToggle,
+    /// Toggle desktop icon visibility.
+    ToggleDesktopIcons,
     /// Immediately restore stock Windows taskbar (`Ctrl+Alt+Shift+R`).
     PanicRestoreTaskbar,
     /// Request live diagnostics snapshot.
