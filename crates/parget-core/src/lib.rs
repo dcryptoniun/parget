@@ -14,6 +14,7 @@ pub mod ipc_transport;
 pub mod package;
 pub mod palette;
 pub mod registry;
+pub mod shell_config;
 pub mod suite;
 pub mod updater;
 
@@ -43,6 +44,12 @@ pub use palette::{
     PaletteAction, PaletteEngine, PaletteItem, fuzzy_score, try_unit_conversion, try_web_bang,
 };
 pub use registry::{RegistryEntry, RegistryIndex, RegistryQuery};
+pub use shell_config::{
+    AppFilterMode, AppListViewMode, ColorTagDef, DockPosition, FlyoutLayout, FlyoutPosition,
+    FlyoutThemeMode, IndicatorFlyoutConfig, IndicatorPosition, IslandPosition, PowerAction,
+    PowerFlyoutConfig, QuickFolderKind, StartMenuConfig, StartMenuLayout, StartMenuPosition,
+    StartPinEntry,
+};
 pub use suite::{AppliedSuite, SuiteBundle, apply_suite_pack, export_suite_pack};
 pub use updater::{
     RollbackTracker, UpdateArtifact, UpdateChannel, UpdateManifest, compare_versions,

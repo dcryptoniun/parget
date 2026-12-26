@@ -2312,6 +2312,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "module-flyouts"
+version = "0.3.0"
+dependencies = [
+ "parget-core",
+ "serde",
+ "win-bridge",
+]
+
+[[package]]
 name = "module-island"
 version = "0.3.0"
 dependencies = [
@@ -2331,6 +2340,16 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.24",
  "win-bridge",
+]
+
+[[package]]
+name = "module-startmenu"
+version = "0.3.0"
+dependencies = [
+ "parget-core",
+ "serde",
+ "tempfile",
+ "zip",
 ]
 
 [[package]]
@@ -2974,7 +2993,9 @@ dependencies = [
  "data-engine",
  "ed25519-dalek",
  "hex",
+ "module-flyouts",
  "module-lockscreen",
+ "module-startmenu",
  "module-widgets",
  "parget-core",
  "plugin-host",
@@ -4319,8 +4340,10 @@ dependencies = [
  "eframe",
  "egui",
  "module-dock",
+ "module-flyouts",
  "module-island",
  "module-lockscreen",
+ "module-startmenu",
  "module-widgets",
  "parget-core",
  "plugin-host",

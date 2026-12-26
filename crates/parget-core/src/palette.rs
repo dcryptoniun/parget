@@ -16,6 +16,14 @@ pub enum PaletteAction {
     },
     /// Toggle live wallpaper pause/resume.
     ToggleWallpaper,
+    /// Advance to the next wallpaper in the playlist.
+    NextWallpaper,
+    /// Open native keyboard-first Power Menu Flyout.
+    OpenPowerFlyout,
+    /// Open optional custom Start Menu.
+    OpenStartMenu,
+    /// Toggle Windows desktop icon visibility.
+    ToggleDesktopIcons,
     /// Restore stock Windows taskbar immediately.
     RestoreTaskbar,
     /// Lock the workstation.
@@ -119,8 +127,43 @@ impl PaletteEngine {
                 "wall-toggle",
                 "Toggle Live Wallpaper",
                 "Pause or resume active shader/video wallpaper",
-                vec!["wallpaper", "pause", "resume", "lively"],
+                vec!["wallpaper", "pause", "resume"],
                 PaletteAction::ToggleWallpaper,
+            ),
+            (
+                "wall-next",
+                "Next Wallpaper",
+                "Advance active wallpaper playlist (Ctrl+Alt+N)",
+                vec!["wallpaper", "next", "playlist", "skip"],
+                PaletteAction::NextWallpaper,
+            ),
+            (
+                "flyout-power",
+                "Open Power Menu Flyout",
+                "Lock, Sleep, Hibernate, Restart, Shut down (Alt+Q)",
+                vec![
+                    "power",
+                    "flyout",
+                    "shutdown",
+                    "restart",
+                    "sleep",
+                    "hibernate",
+                ],
+                PaletteAction::OpenPowerFlyout,
+            ),
+            (
+                "startmenu-toggle",
+                "Open Custom Start Menu",
+                "Pinned apps, quick file browser & power strip",
+                vec!["start", "menu", "launcher", "apps", "files"],
+                PaletteAction::OpenStartMenu,
+            ),
+            (
+                "desktop-icons",
+                "Toggle Desktop Icons",
+                "Hide or show Windows desktop icons cleanly",
+                vec!["desktop", "icons", "hide", "show", "clean"],
+                PaletteAction::ToggleDesktopIcons,
             ),
             (
                 "taskbar-restore",
@@ -144,10 +187,28 @@ impl PaletteEngine {
                 PaletteAction::ToggleReduceMotion,
             ),
             (
+                "tab-startmenu",
+                "Customize Start Menu",
+                "Layouts, quick file browser, color tags & pins",
+                vec!["start", "menu", "customize", "pins", "browser"],
+                PaletteAction::OpenTab {
+                    tab: "start-menu".to_string(),
+                },
+            ),
+            (
+                "tab-flyouts",
+                "Customize Flyouts",
+                "Power menu, volume, brightness, lock keys & media flyouts",
+                vec!["flyouts", "power", "volume", "brightness", "caps"],
+                PaletteAction::OpenTab {
+                    tab: "flyouts".to_string(),
+                },
+            ),
+            (
                 "tab-widgets",
                 "Open Widget Studio",
                 "Design, drag, and export .pgskin layouts",
-                vec!["widgets", "rainmeter", "studio", "pgskin"],
+                vec!["widgets", "studio", "pgskin", "meters"],
                 PaletteAction::OpenTab {
                     tab: "widgets".to_string(),
                 },

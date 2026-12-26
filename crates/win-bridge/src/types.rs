@@ -179,3 +179,36 @@ pub enum WindowBackdrop {
     /// Mica Alt / Tabbed backdrop.
     Tabbed,
 }
+
+/// Hardware toggle states for Caps Lock, Num Lock, and Scroll Lock keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct LockKeysState {
+    /// True when Caps Lock is engaged.
+    pub caps_lock: bool,
+    /// True when Num Lock is engaged.
+    pub num_lock: bool,
+    /// True when Scroll Lock is engaged.
+    pub scroll_lock: bool,
+}
+
+/// OS power action executed through `win-bridge`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PowerActionKind {
+    /// Lock the current session.
+    Lock,
+    /// Suspend to RAM (sleep).
+    Sleep,
+    /// Suspend to disk (hibernate).
+    Hibernate,
+    /// Reboot the computer.
+    Restart,
+    /// Shut down the computer.
+    Shutdown,
+    /// Sign out the active user.
+    SignOut,
+    /// Reboot into UEFI / BIOS setup.
+    RestartToUefi,
+    /// Switch active user session.
+    SwitchUser,
+}

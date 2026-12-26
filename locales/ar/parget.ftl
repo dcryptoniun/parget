@@ -3,6 +3,8 @@
 app-name = Parget
 app-tagline = صمم سطح مكتب Windows الخاص بك. 100% Rust أصلي.
 nav-overview = نظرة عامة
+nav-start-menu = قائمة ابدأ
+nav-flyouts = القوائم المنبثقة
 nav-island = الجزيرة الحية
 nav-dock = الشريط والرصيف
 nav-widgets = الأدوات المصغرة

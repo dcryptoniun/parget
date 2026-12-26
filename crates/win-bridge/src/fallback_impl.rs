@@ -178,3 +178,29 @@ pub fn set_launch_at_login(enabled: bool, exe_path: &str) -> WinBridgeResult<()>
 pub fn is_launch_at_login_enabled() -> bool {
     SIM_LAUNCH_AT_LOGIN.load(Ordering::SeqCst)
 }
+
+static SIM_DESKTOP_ICONS_VISIBLE: AtomicBool = AtomicBool::new(true);
+
+/// Simulates hiding or showing Windows desktop icons on non-Windows hosts.
+pub fn set_desktop_icons_visible(visible: bool) -> WinBridgeResult<()> {
+    SIM_DESKTOP_ICONS_VISIBLE.store(visible, Ordering::SeqCst);
+    tracing::debug!(visible, "simulated desktop icons visibility updated");
+    Ok(())
+}
+
+/// Returns simulated desktop icon visibility on non-Windows hosts.
+#[must_use]
+pub fn are_desktop_icons_visible() -> bool {
+    SIM_DESKTOP_ICONS_VISIBLE.load(Ordering::SeqCst)
+}
+
+/// Returns neutral lock-key state on non-Windows hosts.
+pub fn query_lock_keys() -> WinBridgeResult<crate::types::LockKeysState> {
+    Ok(crate::types::LockKeysState::default())
+}
+
+/// Logs requested OS power action safely on non-Windows hosts without powering off the VM.
+pub fn execute_power_action(action: crate::types::PowerActionKind) -> WinBridgeResult<()> {
+    tracing::info!(?action, "simulated execute_power_action");
+    Ok(())
+}

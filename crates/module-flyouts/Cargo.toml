@@ -1,0 +1,17 @@
+[package]
+name = "module-flyouts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Keyboard-first native Power Menu Flyout and transient system indicator flyouts (Volume, Brightness, Lock Keys, Mic, Media, Network)."
+
+[lints]
+workspace = true
+
+[dependencies]
+parget-core.workspace = true
+win-bridge.workspace = true
+serde.workspace = true
