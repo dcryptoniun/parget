@@ -192,6 +192,42 @@ impl SensorCollector {
     pub fn mem_history(&self) -> Vec<f32> {
         self.mem_history.iter().copied().collect()
     }
+
+    /// Returns the top running processes ordered by memory usage (descending).
+    #[must_use]
+    pub fn top_processes(&mut self, limit: usize) -> Vec<ProcessSnapshot> {
+        let cap = limit.clamp(1, 100);
+        let Some(ref mut sys) = self.sys else {
+            return Vec::new();
+        };
+        sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+        let mut procs: Vec<ProcessSnapshot> = sys
+            .processes()
+            .iter()
+            .map(|(pid, p)| ProcessSnapshot {
+                pid: pid.as_u32(),
+                name: p.name().to_string_lossy().to_string(),
+                cpu_percent: p.cpu_usage().clamp(0.0, 100.0),
+                memory_bytes: p.memory(),
+            })
+            .collect();
+        procs.sort_by_key(|a| std::cmp::Reverse(a.memory_bytes));
+        procs.truncate(cap);
+        procs
+    }
+}
+
+/// Lightweight snapshot of a single running process for Parget's Activity Monitor.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProcessSnapshot {
+    /// OS process identifier.
+    pub pid: u32,
+    /// Process executable name.
+    pub name: String,
+    /// Instantaneous CPU utilization percentage (`0.0..=100.0`).
+    pub cpu_percent: f32,
+    /// Resident memory usage in bytes.
+    pub memory_bytes: u64,
 }
 
 fn push_capped(buf: &mut VecDeque<f32>, value: f32, cap: usize) {

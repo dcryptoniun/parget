@@ -23,7 +23,7 @@ pub use guard::{TaskbarGuard, install_panic_restore_hook, is_taskbar_hidden};
 pub use types::{
     AppBarEdge, DesktopHostMode, ForegroundAppInfo, LockKeysState, MonitorInfo, PowerActionKind,
     PowerStatus, Rect, RecycleBinInfo, TaskbarAccentState, TaskbarAppearance, WinBridgeError,
-    WinBridgeResult, WindowBackdrop, WorkerParentHandle,
+    WinBridgeResult, WindowBackdrop, WindowSnapPosition, WindowSummary, WorkerParentHandle,
 };
 
 /// Enumerates connected displays and work areas.
@@ -175,6 +175,46 @@ pub fn execute_power_action(action: PowerActionKind) -> WinBridgeResult<()> {
     platform::execute_power_action(action)
 }
 
+/// Snaps the active foreground window to a work-area half, quarter, center, or maximized region.
+pub fn snap_foreground_window(
+    pos: WindowSnapPosition,
+    gap_px: i32,
+    outer_margin_px: i32,
+) -> WinBridgeResult<Rect> {
+    platform::snap_foreground_window(pos, gap_px, outer_margin_px)
+}
+
+/// Lists visible top-level windows with titles for dock hover previews and window switching.
+pub fn list_open_windows() -> WinBridgeResult<Vec<WindowSummary>> {
+    platform::list_open_windows()
+}
+
+/// Restores (if minimized) and brings a top-level window handle to foreground focus.
+pub fn focus_window(hwnd: isize) -> WinBridgeResult<()> {
+    platform::focus_window(hwnd)
+}
+
+/// Politely requests closing a top-level window (`WM_CLOSE`).
+pub fn close_window(hwnd: isize) -> WinBridgeResult<()> {
+    platform::close_window(hwnd)
+}
+
+/// Reads the current OS desktop wallpaper image path (`SPI_GETDESKWALLPAPER`).
+pub fn get_desktop_wallpaper_path() -> WinBridgeResult<String> {
+    platform::get_desktop_wallpaper_path()
+}
+
+/// Sets the OS desktop wallpaper to a local image file (`SPI_SETDESKWALLPAPER`).
+pub fn set_desktop_wallpaper_path(path: &str) -> WinBridgeResult<()> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return Err(WinBridgeError::InvalidInput(
+            "wallpaper path must be non-empty and free of control characters".to_string(),
+        ));
+    }
+    platform::set_desktop_wallpaper_path(trimmed)
+}
+
 /// Updates the native Windows lockscreen wallpaper image via WinRT
 /// (`UserProfilePersonalizationSettings::TrySetLockScreenImageAsync`).
 ///
@@ -221,5 +261,15 @@ mod tests {
             assert!(spec.prog_id.starts_with("mayank.parget."));
             assert!(spec.extension.starts_with(".pg"));
         }
+    }
+
+    #[test]
+    fn window_snap_and_listing_work() {
+        let left = snap_foreground_window(WindowSnapPosition::LeftHalf, 8, 12).expect("left");
+        let right = snap_foreground_window(WindowSnapPosition::RightHalf, 8, 12).expect("right");
+        assert_eq!(left.x, 12);
+        assert!(right.x > left.x + left.width);
+        let wins = list_open_windows().expect("windows");
+        assert!(!wins.is_empty());
     }
 }

@@ -3,7 +3,6 @@
 use crate::app::PargetHubApp;
 use crate::components::*;
 use egui::{Color32, RichText};
-use parget_core::{MSIX_IDENTITY, PACKAGE_ID};
 
 impl PargetHubApp {
     pub(crate) fn view_overview(&mut self, ui: &mut egui::Ui) {
@@ -40,9 +39,15 @@ impl PargetHubApp {
             );
             metric_card(
                 ui,
-                "Identity",
-                MSIX_IDENTITY,
-                PACKAGE_ID,
+                "Network",
+                &format!(
+                    "↓{}/s",
+                    data_engine::format_bytes(self.measures.sensors.net_rx_bytes_per_sec)
+                ),
+                &format!(
+                    "↑{}/s",
+                    data_engine::format_bytes(self.measures.sensors.net_tx_bytes_per_sec)
+                ),
                 Color32::from_rgb(244, 114, 182),
             );
         });
@@ -60,6 +65,7 @@ impl PargetHubApp {
             );
             ui.checkbox(&mut self.config.widgets.enabled, "Desktop Widgets");
             ui.checkbox(&mut self.config.wallpaper.enabled, "Live Wallpaper");
+            ui.checkbox(&mut self.config.window_tiling.enabled, "Window Snapping");
             ui.checkbox(
                 &mut self.config.command_palette_enabled,
                 "Command Palette (Alt+Space)",
@@ -73,6 +79,16 @@ impl PargetHubApp {
             }
             if ui.button("⊞ Start Menu (Ctrl+Shift+Space)").clicked() {
                 self.start_menu.open = !self.start_menu.open;
+            }
+            if ui.button("Ambient Scenes").clicked() {
+                self.tab = crate::app::NavTab::Scenes;
+            }
+            if ui.button("Activity & Windows").clicked() {
+                self.tab = crate::app::NavTab::Activity;
+            }
+            if ui.button("Night Light").clicked() {
+                let _ = win_bridge::shell_open("ms-settings:nightlight");
+                self.status_toast = Some("Opened Night Light settings.".to_string());
             }
             if ui.button("Toggle Desktop Icons").clicked() {
                 let cur = win_bridge::are_desktop_icons_visible();

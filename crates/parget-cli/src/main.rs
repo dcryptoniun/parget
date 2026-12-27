@@ -24,7 +24,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use worker_wallpaper::{
-    BUILTIN_SHADERS, DEFAULT_AURORA_WGSL, PlaylistPlayer, compare_image_files,
+    BUILTIN_SCENES, BUILTIN_SHADERS, DEFAULT_AURORA_WGSL, DepthClockStyle, PlaylistPlayer,
+    compare_image_files, extract_palette_from_image, render_depth_clock, render_scene,
     scan_wallpaper_folder,
 };
 
@@ -55,6 +56,27 @@ enum Commands {
     Wallpaper {
         #[command(subcommand)]
         action: WallpaperAction,
+    },
+    /// Procedural time-of-day painted scenes, depth-occluded clock rendering, and palette extraction.
+    Scene {
+        #[command(subcommand)]
+        action: SceneAction,
+    },
+    /// Snap the active foreground window to a work-area half, quarter, center, or maximized region.
+    Snap {
+        /// Position (`left`, `right`, `top`, `bottom`, `tl`, `tr`, `bl`, `br`, `max`, `center`, `restore`).
+        position: String,
+    },
+    /// List, focus, or close open top-level desktop windows.
+    Windows {
+        #[command(subcommand)]
+        action: WindowsAction,
+    },
+    /// Show top running processes sorted by memory usage (Activity Monitor).
+    Processes {
+        /// Maximum rows to display.
+        #[arg(long, default_value_t = 12)]
+        limit: usize,
     },
     /// Trigger or preview keyboard-first Power Menu Flyout actions.
     Power {
@@ -185,6 +207,50 @@ enum WallpaperAction {
     },
     /// List all built-in WGSL shader wallpaper presets.
     List,
+    /// Save the current OS desktop wallpaper path for safe one-click restore.
+    BackupOriginal,
+    /// Restore the previously backed-up OS desktop wallpaper path.
+    RestoreOriginal,
+}
+
+#[derive(Debug, Subcommand)]
+enum SceneAction {
+    /// List all 12 built-in procedural time-of-day painted scenes.
+    List,
+    /// Render a scene PNG with optional depth-occluded clock overlay.
+    Render {
+        id: String,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 17.5)]
+        hour: f32,
+        #[arg(long, default_value_t = 1280)]
+        width: u32,
+        #[arg(long, default_value_t = 720)]
+        height: u32,
+        /// Optional clock time text (e.g., `17:30`).
+        #[arg(long)]
+        clock: Option<String>,
+        /// Clock style (`minimal`, `editorial`, `pill`).
+        #[arg(long, default_value = "editorial")]
+        style: String,
+    },
+    /// Extract harmonious accent/surface palette hex colors for a scene at a given hour.
+    Palette {
+        id: String,
+        #[arg(long, default_value_t = 17.5)]
+        hour: f32,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum WindowsAction {
+    /// List open visible top-level desktop windows as JSON.
+    List,
+    /// Focus a window by its handle value (`hwnd`).
+    Focus { hwnd: isize },
+    /// Politely close a window (`WM_CLOSE`) by its handle value (`hwnd`).
+    Close { hwnd: isize },
 }
 
 #[derive(Debug, Subcommand)]
@@ -531,7 +597,131 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     println!("{:<18} {} — {}", s.id, s.name, s.description);
                 }
             }
+            WallpaperAction::BackupOriginal => {
+                let current = win_bridge::get_desktop_wallpaper_path()?;
+                if current.trim().is_empty() {
+                    println!("No active OS desktop wallpaper path reported on this platform.");
+                } else {
+                    cfg.ambient_scenes.original_wallpaper_backup = Some(current.clone());
+                    cfg.save_to_path(&cfg_path)?;
+                    println!("Backed up original wallpaper: {current}");
+                }
+            }
+            WallpaperAction::RestoreOriginal => {
+                if let Some(orig) = cfg.ambient_scenes.original_wallpaper_backup.clone() {
+                    win_bridge::set_desktop_wallpaper_path(&orig)?;
+                    let _ = try_send_default(IpcCommand::WallpaperRestoreOriginal);
+                    println!("Restored original wallpaper: {orig}");
+                } else {
+                    println!("No original wallpaper backup saved.");
+                }
+            }
         },
+        Commands::Scene { action } => match action {
+            SceneAction::List => {
+                for s in BUILTIN_SCENES {
+                    println!("{:<18} {} — {}", s.id, s.name, s.subtitle);
+                }
+            }
+            SceneAction::Render {
+                id,
+                out,
+                hour,
+                width,
+                height,
+                clock,
+                style,
+            } => {
+                let desc = worker_wallpaper::find_scene(&id)
+                    .ok_or_else(|| format!("Unknown scene '{id}'"))?;
+                let rendered = render_scene(desc.id, width, height, hour);
+                let img = if let Some(time_text) = clock {
+                    let clock_style = match style.trim().to_ascii_lowercase().as_str() {
+                        "minimal" => DepthClockStyle::Minimal,
+                        "pill" | "glass-pill" => DepthClockStyle::GlassPill,
+                        _ => DepthClockStyle::EditorialTall,
+                    };
+                    render_depth_clock(
+                        &rendered,
+                        &time_text,
+                        None,
+                        clock_style,
+                        true,
+                        f32::from(desc.clock_y_permille) / 1000.0,
+                        0.92,
+                    )
+                } else {
+                    rendered.image
+                };
+                if let Some(parent) = out.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                img.save(&out)?;
+                let pal = extract_palette_from_image(&img);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "scene": desc.id,
+                        "hour": hour,
+                        "output": out,
+                        "width": img.width(),
+                        "height": img.height(),
+                        "palette": pal,
+                    }))?
+                );
+            }
+            SceneAction::Palette { id, hour } => {
+                let desc = worker_wallpaper::find_scene(&id)
+                    .ok_or_else(|| format!("Unknown scene '{id}'"))?;
+                let rendered = render_scene(desc.id, 160, 90, hour);
+                let pal = extract_palette_from_image(&rendered.image);
+                println!("{}", serde_json::to_string_pretty(&pal)?);
+            }
+        },
+        Commands::Snap { position } => {
+            let pos = match position.trim().to_ascii_lowercase().as_str() {
+                "left" | "left-half" => win_bridge::WindowSnapPosition::LeftHalf,
+                "right" | "right-half" => win_bridge::WindowSnapPosition::RightHalf,
+                "top" | "top-half" => win_bridge::WindowSnapPosition::TopHalf,
+                "bottom" | "bottom-half" => win_bridge::WindowSnapPosition::BottomHalf,
+                "tl" | "top-left" => win_bridge::WindowSnapPosition::TopLeftQuarter,
+                "tr" | "top-right" => win_bridge::WindowSnapPosition::TopRightQuarter,
+                "bl" | "bottom-left" => win_bridge::WindowSnapPosition::BottomLeftQuarter,
+                "br" | "bottom-right" => win_bridge::WindowSnapPosition::BottomRightQuarter,
+                "max" | "maximize" | "fill" => win_bridge::WindowSnapPosition::Maximize,
+                "center" => win_bridge::WindowSnapPosition::Center,
+                "restore" => win_bridge::WindowSnapPosition::Restore,
+                other => return Err(format!("Unknown snap position '{other}'").into()),
+            };
+            let rect = win_bridge::snap_foreground_window(
+                pos,
+                cfg.window_tiling.gap_px,
+                cfg.window_tiling.outer_margin_px,
+            )?;
+            let _ = try_send_default(IpcCommand::WindowSnap {
+                position: position.clone(),
+            });
+            println!("{}", serde_json::to_string_pretty(&rect)?);
+        }
+        Commands::Windows { action } => match action {
+            WindowsAction::List => {
+                let list = win_bridge::list_open_windows()?;
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            }
+            WindowsAction::Focus { hwnd } => {
+                win_bridge::focus_window(hwnd)?;
+                println!("Focused window {hwnd}.");
+            }
+            WindowsAction::Close { hwnd } => {
+                win_bridge::close_window(hwnd)?;
+                println!("Sent WM_CLOSE to window {hwnd}.");
+            }
+        },
+        Commands::Processes { limit } => {
+            let mut collector = SensorCollector::new(8);
+            let procs = collector.top_processes(limit);
+            println!("{}", serde_json::to_string_pretty(&procs)?);
+        }
         Commands::Power {
             action,
             dry_run,

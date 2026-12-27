@@ -56,6 +56,20 @@ pub enum IpcCommand {
     WallpaperMuteToggle,
     /// Toggle desktop icon visibility.
     ToggleDesktopIcons,
+    /// Snap the focused window (`left`, `right`, `top`, `bottom`, `tl`, `tr`, `bl`, `br`, `max`, `center`).
+    WindowSnap {
+        /// Destination snap key.
+        position: String,
+    },
+    /// Render and apply a procedural time-of-day ambient scene.
+    SceneApply {
+        /// Scene slug ID.
+        id: String,
+        /// Optional time-of-day hour override (`0.0..=24.0`).
+        hour: Option<f32>,
+    },
+    /// Restore the user's backed-up original desktop wallpaper.
+    WallpaperRestoreOriginal,
     /// Immediately restore stock Windows taskbar (`Ctrl+Alt+Shift+R`).
     PanicRestoreTaskbar,
     /// Request live diagnostics snapshot.

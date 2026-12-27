@@ -34,6 +34,8 @@ pub enum NavTab {
     Flyouts,
     Widgets,
     Wallpapers,
+    Scenes,
+    Activity,
     Lockscreen,
     Plugins,
     Themes,
@@ -44,7 +46,7 @@ pub enum NavTab {
 }
 
 impl NavTab {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 16] = [
         Self::Overview,
         Self::Island,
         Self::Dock,
@@ -52,6 +54,8 @@ impl NavTab {
         Self::Flyouts,
         Self::Widgets,
         Self::Wallpapers,
+        Self::Scenes,
+        Self::Activity,
         Self::Lockscreen,
         Self::Plugins,
         Self::Themes,
@@ -70,6 +74,8 @@ impl NavTab {
             Self::Flyouts => "nav-flyouts",
             Self::Widgets => "nav-widgets",
             Self::Wallpapers => "nav-wallpapers",
+            Self::Scenes => "nav-scenes",
+            Self::Activity => "nav-activity",
             Self::Lockscreen => "nav-lockscreen",
             Self::Plugins => "nav-plugins",
             Self::Themes => "nav-themes",
@@ -142,6 +148,12 @@ pub struct PargetHubApp {
     pub(crate) wallpaper_scan_dir: String,
     pub(crate) scanned_wallpapers: Vec<ScannedWallpaperEntry>,
     pub(crate) playlist_add_draft: String,
+    // Ambient Scenes, Depth Clock, Activity Monitor & Open Windows
+    pub(crate) scene_preview_tex: Option<egui::TextureHandle>,
+    pub(crate) scene_preview_dirty: bool,
+    pub(crate) last_scene_palette: Option<worker_wallpaper::ExtractedPalette>,
+    pub(crate) open_windows: Vec<win_bridge::WindowSummary>,
+    pub(crate) top_processes: Vec<data_engine::ProcessSnapshot>,
 }
 
 impl PargetHubApp {
@@ -321,6 +333,11 @@ impl PargetHubApp {
             wallpaper_scan_dir: initial_dir.display().to_string(),
             scanned_wallpapers: Vec::new(),
             playlist_add_draft: String::new(),
+            scene_preview_tex: None,
+            scene_preview_dirty: true,
+            last_scene_palette: None,
+            open_windows: Vec::new(),
+            top_processes: Vec::new(),
         }
     }
 
@@ -429,6 +446,38 @@ impl PargetHubApp {
             self.status_toast = Some(format!("Next wallpaper: {next_id} (Ctrl+Alt+N)"));
         }
 
+        // Global window snapping hotkeys: Ctrl+Alt+Arrows, Ctrl+Alt+Enter, Ctrl+Alt+C.
+        if self.config.window_tiling.enabled {
+            let snap_target = ctx.input(|i| {
+                if !i.modifiers.ctrl || !i.modifiers.alt {
+                    return None;
+                }
+                if i.key_pressed(egui::Key::ArrowLeft) {
+                    Some(win_bridge::WindowSnapPosition::LeftHalf)
+                } else if i.key_pressed(egui::Key::ArrowRight) {
+                    Some(win_bridge::WindowSnapPosition::RightHalf)
+                } else if i.key_pressed(egui::Key::ArrowUp) {
+                    Some(win_bridge::WindowSnapPosition::TopHalf)
+                } else if i.key_pressed(egui::Key::ArrowDown) {
+                    Some(win_bridge::WindowSnapPosition::BottomHalf)
+                } else if i.key_pressed(egui::Key::Enter) {
+                    Some(win_bridge::WindowSnapPosition::Maximize)
+                } else if i.key_pressed(egui::Key::C) {
+                    Some(win_bridge::WindowSnapPosition::Center)
+                } else {
+                    None
+                }
+            });
+            if let Some(pos) = snap_target {
+                let _ = win_bridge::snap_foreground_window(
+                    pos,
+                    self.config.window_tiling.gap_px,
+                    self.config.window_tiling.outer_margin_px,
+                );
+                self.status_toast = Some(format!("Snapped foreground window: {pos:?}"));
+            }
+        }
+
         // Tick Try-on-Desktop auto-revert countdown.
         if let Some(ref mut session) = self.try_on
             && let Some(prev) = session.tick(dt)
@@ -515,6 +564,42 @@ impl PargetHubApp {
                     let _ = win_bridge::set_desktop_icons_visible(next);
                     self.config.dock.hide_desktop_icons = !next;
                     self.status_toast = Some(format!("IPC: desktop icons visible = {next}"));
+                }
+                IpcCommand::WindowSnap { position } => {
+                    let pos = match position.as_str() {
+                        "left" => win_bridge::WindowSnapPosition::LeftHalf,
+                        "right" => win_bridge::WindowSnapPosition::RightHalf,
+                        "top" => win_bridge::WindowSnapPosition::TopHalf,
+                        "bottom" => win_bridge::WindowSnapPosition::BottomHalf,
+                        "tl" => win_bridge::WindowSnapPosition::TopLeftQuarter,
+                        "tr" => win_bridge::WindowSnapPosition::TopRightQuarter,
+                        "bl" => win_bridge::WindowSnapPosition::BottomLeftQuarter,
+                        "br" => win_bridge::WindowSnapPosition::BottomRightQuarter,
+                        "max" => win_bridge::WindowSnapPosition::Maximize,
+                        _ => win_bridge::WindowSnapPosition::Center,
+                    };
+                    let _ = win_bridge::snap_foreground_window(
+                        pos,
+                        self.config.window_tiling.gap_px,
+                        self.config.window_tiling.outer_margin_px,
+                    );
+                    self.status_toast = Some(format!("IPC: snapped window ({position})"));
+                }
+                IpcCommand::SceneApply { id, hour } => {
+                    self.config.ambient_scenes.active_scene = id.clone();
+                    if let Some(h) = hour {
+                        self.config.ambient_scenes.preview_hour = h.rem_euclid(24.0);
+                    }
+                    self.scene_preview_dirty = true;
+                    self.tab = NavTab::Scenes;
+                    self.status_toast = Some(format!("IPC: selected scene '{id}'"));
+                }
+                IpcCommand::WallpaperRestoreOriginal => {
+                    if let Some(orig) = self.config.ambient_scenes.original_wallpaper_backup.clone()
+                    {
+                        let _ = win_bridge::set_desktop_wallpaper_path(&orig);
+                        self.status_toast = Some(format!("IPC: restored wallpaper {orig}"));
+                    }
                 }
                 IpcCommand::ProfileLoad { id } => {
                     if self.config.apply_profile(&id).is_ok() {
@@ -688,6 +773,8 @@ impl eframe::App for PargetHubApp {
                 NavTab::Flyouts => self.view_flyouts(ui),
                 NavTab::Widgets => self.view_widgets(ui),
                 NavTab::Wallpapers => self.view_wallpapers(ui),
+                NavTab::Scenes => self.view_scenes(ui, &ctx),
+                NavTab::Activity => self.view_activity(ui),
                 NavTab::Lockscreen => self.view_lockscreen(ui),
                 NavTab::Plugins => self.view_plugins(ui),
                 NavTab::Themes => self.view_themes(ui, &ctx),
