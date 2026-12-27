@@ -768,3 +768,260 @@ pub fn execute_power_action(action: crate::types::PowerActionKind) -> WinBridgeR
         }
     }
 }
+
+/// Computes target snapped rectangle inside a monitor work area.
+#[must_use]
+pub fn compute_snap_rect(
+    work: Rect,
+    pos: crate::types::WindowSnapPosition,
+    gap_px: i32,
+    outer_margin_px: i32,
+) -> Rect {
+    use crate::types::WindowSnapPosition;
+    let m = outer_margin_px.max(0);
+    let g = gap_px.max(0);
+    let ux = work.x + m;
+    let uy = work.y + m;
+    let uw = (work.width - m * 2).max(200);
+    let uh = (work.height - m * 2).max(160);
+    let hw = ((uw - g) / 2).max(100);
+    let hh = ((uh - g) / 2).max(80);
+    match pos {
+        WindowSnapPosition::LeftHalf => Rect {
+            x: ux,
+            y: uy,
+            width: hw,
+            height: uh,
+        },
+        WindowSnapPosition::RightHalf => Rect {
+            x: ux + hw + g,
+            y: uy,
+            width: hw,
+            height: uh,
+        },
+        WindowSnapPosition::TopHalf => Rect {
+            x: ux,
+            y: uy,
+            width: uw,
+            height: hh,
+        },
+        WindowSnapPosition::BottomHalf => Rect {
+            x: ux,
+            y: uy + hh + g,
+            width: uw,
+            height: hh,
+        },
+        WindowSnapPosition::TopLeftQuarter => Rect {
+            x: ux,
+            y: uy,
+            width: hw,
+            height: hh,
+        },
+        WindowSnapPosition::TopRightQuarter => Rect {
+            x: ux + hw + g,
+            y: uy,
+            width: hw,
+            height: hh,
+        },
+        WindowSnapPosition::BottomLeftQuarter => Rect {
+            x: ux,
+            y: uy + hh + g,
+            width: hw,
+            height: hh,
+        },
+        WindowSnapPosition::BottomRightQuarter => Rect {
+            x: ux + hw + g,
+            y: uy + hh + g,
+            width: hw,
+            height: hh,
+        },
+        WindowSnapPosition::Maximize => Rect {
+            x: ux,
+            y: uy,
+            width: uw,
+            height: uh,
+        },
+        WindowSnapPosition::Center | WindowSnapPosition::Restore => {
+            let cw = ((uw as f32) * 0.72).round() as i32;
+            let ch = ((uh as f32) * 0.78).round() as i32;
+            Rect {
+                x: ux + (uw - cw) / 2,
+                y: uy + (uh - ch) / 2,
+                width: cw,
+                height: ch,
+            }
+        }
+    }
+}
+
+/// Snaps the currently focused top-level window onto its monitor's work area.
+pub fn snap_foreground_window(
+    pos: crate::types::WindowSnapPosition,
+    gap_px: i32,
+    outer_margin_px: i32,
+) -> WinBridgeResult<Rect> {
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER, ShowWindow,
+    };
+
+    // SAFETY: reads foreground HWND and its nearest monitor work area, then calls SetWindowPos.
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return Err(WinBridgeError::Unsupported(
+                "No active foreground window".to_string(),
+            ));
+        }
+        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..MONITORINFO::default()
+        };
+        if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            return Err(WinBridgeError::OsError(
+                "GetMonitorInfoW failed".to_string(),
+            ));
+        }
+        let work = Rect {
+            x: mi.rcWork.left,
+            y: mi.rcWork.top,
+            width: mi.rcWork.right - mi.rcWork.left,
+            height: mi.rcWork.bottom - mi.rcWork.top,
+        };
+        let target = compute_snap_rect(work, pos, gap_px, outer_margin_px);
+        let _ = ShowWindow(hwnd, SW_RESTORE);
+        SetWindowPos(
+            hwnd,
+            None,
+            target.x,
+            target.y,
+            target.width,
+            target.height,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+        .map_err(|e| WinBridgeError::OsError(format!("SetWindowPos snap failed: {e}")))?;
+        Ok(target)
+    }
+}
+
+/// Enumerates visible top-level windows with non-empty titles for dock previews and switcher UI.
+pub fn list_open_windows() -> WinBridgeResult<Vec<crate::types::WindowSummary>> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+        IsWindowVisible, IsZoomed,
+    };
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: lparam points to a live Vec<WindowSummary> for the duration of EnumWindows.
+        unsafe {
+            if !IsWindowVisible(hwnd).as_bool() {
+                return true.into();
+            }
+            let mut title_buf = [0u16; 256];
+            let title_len = GetWindowTextW(hwnd, &mut title_buf);
+            if title_len <= 0 {
+                return true.into();
+            }
+            let title = String::from_utf16_lossy(&title_buf[..title_len as usize]);
+            let mut cls_buf = [0u16; 128];
+            let cls_len = GetClassNameW(hwnd, &mut cls_buf);
+            let class_name = if cls_len > 0 {
+                String::from_utf16_lossy(&cls_buf[..cls_len as usize])
+            } else {
+                String::new()
+            };
+            if matches!(
+                class_name.as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            ) {
+                return true.into();
+            }
+            let mut pid = 0u32;
+            let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            let list = &mut *(lparam.0 as *mut Vec<crate::types::WindowSummary>);
+            list.push(crate::types::WindowSummary {
+                hwnd: hwnd.0 as isize,
+                title,
+                class_name,
+                process_id: pid,
+                minimized: IsIconic(hwnd).as_bool(),
+                maximized: IsZoomed(hwnd).as_bool(),
+            });
+            true.into()
+        }
+    }
+
+    let mut list: Vec<crate::types::WindowSummary> = Vec::new();
+    // SAFETY: EnumWindows invokes enum_proc synchronously on this thread with valid Vec pointer.
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM((&mut list as *mut _) as isize));
+    }
+    Ok(list)
+}
+
+/// Restores (if minimized) and focuses a top-level window handle.
+pub fn focus_window(hwnd_val: isize) -> WinBridgeResult<()> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    };
+    let hwnd = HWND(hwnd_val as *mut core::ffi::c_void);
+    // SAFETY: restores and requests foreground focus for a window handle.
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd);
+    }
+    Ok(())
+}
+
+/// Politely requests closing a top-level window (`WM_CLOSE`).
+pub fn close_window(hwnd_val: isize) -> WinBridgeResult<()> {
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+    let hwnd = HWND(hwnd_val as *mut core::ffi::c_void);
+    // SAFETY: posts standard WM_CLOSE message asynchronously.
+    unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }
+        .map_err(|e| WinBridgeError::OsError(format!("PostMessageW(WM_CLOSE) failed: {e}")))
+}
+
+/// Reads the current Windows desktop wallpaper path (`SPI_GETDESKWALLPAPER`).
+pub fn get_desktop_wallpaper_path() -> WinBridgeResult<String> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SPI_GETDESKWALLPAPER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    };
+    let mut buf = [0u16; 1024];
+    // SAFETY: passes a fixed UTF-16 buffer of length 1024 to SPI_GETDESKWALLPAPER.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETDESKWALLPAPER,
+            buf.len() as u32,
+            Some(buf.as_mut_ptr().cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .map_err(|e| WinBridgeError::OsError(format!("SPI_GETDESKWALLPAPER failed: {e}")))?;
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Ok(String::from_utf16_lossy(&buf[..end]))
+}
+
+/// Applies an image file as the Windows desktop wallpaper (`SPI_SETDESKWALLPAPER`).
+pub fn set_desktop_wallpaper_path(path: &str) -> WinBridgeResult<()> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SPI_SETDESKWALLPAPER, SPIF_SENDWININICHANGE, SPIF_UPDATEINIFILE, SystemParametersInfoW,
+    };
+    let mut wide: Vec<u16> = path.encode_utf16().collect();
+    wide.push(0);
+    // SAFETY: NUL-terminated UTF-16 path string passed to SPI_SETDESKWALLPAPER.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_SETDESKWALLPAPER,
+            0,
+            Some(wide.as_ptr() as *mut core::ffi::c_void),
+            SPIF_UPDATEINIFILE | SPIF_SENDWININICHANGE,
+        )
+        .map_err(|e| WinBridgeError::OsError(format!("SPI_SETDESKWALLPAPER failed: {e}")))
+    }
+}

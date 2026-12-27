@@ -7,6 +7,7 @@
 
 pub mod desktop_features;
 pub mod effects;
+pub mod scenes;
 pub mod shaders;
 
 pub use desktop_features::{
@@ -17,6 +18,12 @@ pub use desktop_features::{
 pub use effects::{
     SlideTransition, SlideshowController, VideoFormat, VideoPlaybackState, blend_frames,
     detect_video_format, render_depth_parallax,
+};
+pub use scenes::{
+    BUILTIN_SCENES, CalmSpotResult, ClockPlacement, DepthClockStyle, ExtractedPalette,
+    RenderedScene, SceneDescriptor, SceneDiskCache, default_scene_cache_dir,
+    extract_palette_from_file, extract_palette_from_image, find_calm_clock_spot, find_scene,
+    quantize_10min_bucket, render_depth_clock, render_scene, render_scene_cached,
 };
 pub use shaders::{
     BUILTIN_SHADERS, BuiltinShader, find_builtin_shader, full_wgsl_source, parse_hex_rgb,

@@ -24,6 +24,15 @@ pub enum PaletteAction {
     OpenStartMenu,
     /// Toggle Windows desktop icon visibility.
     ToggleDesktopIcons,
+    /// Open the procedural Ambient Scenes gallery.
+    OpenScenes,
+    /// Snap the focused window (`left`, `right`, `top`, `bottom`, `max`, `center`).
+    SnapWindow {
+        /// Snap region identifier.
+        position: String,
+    },
+    /// Restore the backed-up original desktop wallpaper.
+    RestoreOriginalWallpaper,
     /// Restore stock Windows taskbar immediately.
     RestoreTaskbar,
     /// Lock the workstation.
@@ -164,6 +173,47 @@ impl PaletteEngine {
                 "Hide or show Windows desktop icons cleanly",
                 vec!["desktop", "icons", "hide", "show", "clean"],
                 PaletteAction::ToggleDesktopIcons,
+            ),
+            (
+                "ambient-scenes",
+                "Open Ambient Scenes Gallery",
+                "12 procedural time-of-day painted scenes & depth clock",
+                vec!["scenes", "clock", "depth", "palette", "ambient"],
+                PaletteAction::OpenScenes,
+            ),
+            (
+                "snap-left",
+                "Snap Window Left",
+                "Tile focused window to left half (Ctrl+Alt+Left)",
+                vec!["snap", "tile", "left", "window"],
+                PaletteAction::SnapWindow {
+                    position: "left".to_string(),
+                },
+            ),
+            (
+                "snap-right",
+                "Snap Window Right",
+                "Tile focused window to right half (Ctrl+Alt+Right)",
+                vec!["snap", "tile", "right", "window"],
+                PaletteAction::SnapWindow {
+                    position: "right".to_string(),
+                },
+            ),
+            (
+                "snap-center",
+                "Center Window",
+                "Center focused window cleanly (Ctrl+Alt+C)",
+                vec!["snap", "center", "window"],
+                PaletteAction::SnapWindow {
+                    position: "center".to_string(),
+                },
+            ),
+            (
+                "wall-restore-orig",
+                "Restore My Old Wallpaper",
+                "Revert to your backed-up original desktop wallpaper",
+                vec!["wallpaper", "restore", "original", "backup"],
+                PaletteAction::RestoreOriginalWallpaper,
             ),
             (
                 "taskbar-restore",

@@ -17,7 +17,7 @@ pub use audio_fft::{AudioSpectrumAnalyzer, SpectrumFrame, generate_demo_samples}
 pub use expr::{ExprError, eval_expression, format_bytes, format_uptime};
 pub use measure::{MeasureKind, MeasureRegistry, MeasureValue};
 pub use media::{NowPlayingSnapshot, extract_dominant_color_hex};
-pub use sensors::{SensorCollector, SensorSnapshot};
+pub use sensors::{ProcessSnapshot, SensorCollector, SensorSnapshot};
 pub use twm::{TwmProvider, WorkspaceInfo, parse_glazewm_workspaces, parse_komorebi_workspaces};
 pub use web_measures::{
     FeedItem, WeatherSnapshot, WebMeasureError, extract_json_field, http_get_scoped,

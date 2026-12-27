@@ -45,10 +45,10 @@ pub use palette::{
 };
 pub use registry::{RegistryEntry, RegistryIndex, RegistryQuery};
 pub use shell_config::{
-    AppFilterMode, AppListViewMode, ColorTagDef, DockPosition, FlyoutLayout, FlyoutPosition,
-    FlyoutThemeMode, IndicatorFlyoutConfig, IndicatorPosition, IslandPosition, PowerAction,
-    PowerFlyoutConfig, QuickFolderKind, StartMenuConfig, StartMenuLayout, StartMenuPosition,
-    StartPinEntry,
+    AmbientSceneConfig, AppFilterMode, AppListViewMode, ColorTagDef, DockPosition, FlyoutLayout,
+    FlyoutPosition, FlyoutThemeMode, IndicatorFlyoutConfig, IndicatorPosition, IslandPosition,
+    PowerAction, PowerFlyoutConfig, QuickFolderKind, SceneClockStyle, StartMenuConfig,
+    StartMenuLayout, StartMenuPosition, StartPinEntry, WindowTilingConfig,
 };
 pub use suite::{AppliedSuite, SuiteBundle, apply_suite_pack, export_suite_pack};
 pub use updater::{

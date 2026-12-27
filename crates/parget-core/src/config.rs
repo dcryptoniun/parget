@@ -693,6 +693,10 @@ pub struct PargetConfig {
     pub indicator_flyouts: crate::shell_config::IndicatorFlyoutConfig,
     /// Optional custom Start Menu replacement configuration.
     pub start_menu: crate::shell_config::StartMenuConfig,
+    /// Time-of-day procedural ambient scenes, depth clock, and palette sync.
+    pub ambient_scenes: crate::shell_config::AmbientSceneConfig,
+    /// Zero-injection window snapping / tiling configuration.
+    pub window_tiling: crate::shell_config::WindowTilingConfig,
     /// Enabled plugin IDs.
     pub enabled_plugins: Vec<String>,
     /// Configured profiles.
@@ -721,6 +725,8 @@ impl Default for PargetConfig {
             power_flyout: crate::shell_config::PowerFlyoutConfig::default(),
             indicator_flyouts: crate::shell_config::IndicatorFlyoutConfig::default(),
             start_menu: crate::shell_config::StartMenuConfig::default(),
+            ambient_scenes: crate::shell_config::AmbientSceneConfig::default(),
+            window_tiling: crate::shell_config::WindowTilingConfig::default(),
             enabled_plugins: Vec::new(),
             profiles: builtin_profiles(),
         }

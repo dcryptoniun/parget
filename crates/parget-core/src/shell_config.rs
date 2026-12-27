@@ -671,3 +671,90 @@ pub enum DockPosition {
     /// Right vertical edge.
     Right,
 }
+
+/// Visual style for the depth-occluded clock inside procedural ambient scenes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum SceneClockStyle {
+    /// Minimal clean geometric numerals.
+    #[default]
+    Minimal,
+    /// Tall editorial display numerals tucked behind foreground peaks and towers.
+    EditorialTall,
+    /// Subtle frosted pill suited to detailed photos.
+    GlassPill,
+}
+
+/// Configuration for time-of-day procedural ambient scenes, depth clock, and palette sync.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AmbientSceneConfig {
+    /// Currently selected procedural scene ID (e.g., `alpine-ridge`).
+    pub active_scene: String,
+    /// Automatically track local wall-clock time of day (repainting every 10 minutes).
+    pub auto_time_of_day: bool,
+    /// Manual preview/override hour (`0.0..=24.0`) used when scrubbing or `auto_time_of_day` is false.
+    pub preview_hour: f32,
+    /// Composite the desktop clock inside the scene wallpaper.
+    pub clock_enabled: bool,
+    /// Clock typography style.
+    pub clock_style: SceneClockStyle,
+    /// Tuck the clock behind scene foreground silhouettes (`occlusion_mask`).
+    pub clock_depth_occlusion: bool,
+    /// On arbitrary photos, automatically choose the calmest high-contrast spot.
+    pub clock_auto_calm_spot: bool,
+    /// Show subtle date hairline under the clock.
+    pub clock_show_date: bool,
+    /// Format time using 24-hour clock.
+    pub clock_use_24h: bool,
+    /// Clock blend opacity (`0.15..=1.0`).
+    pub clock_opacity: f32,
+    /// Automatically tint UI accent colors from the active scene or photo.
+    pub auto_extract_palette: bool,
+    /// Maximum cached PNG renders retained on disk (`4..=200`).
+    pub cache_max_entries: usize,
+    /// Saved original OS desktop wallpaper path for one-click safe restoration.
+    pub original_wallpaper_backup: Option<String>,
+}
+
+impl Default for AmbientSceneConfig {
+    fn default() -> Self {
+        Self {
+            active_scene: "alpine-ridge".to_string(),
+            auto_time_of_day: true,
+            preview_hour: 17.5,
+            clock_enabled: true,
+            clock_style: SceneClockStyle::EditorialTall,
+            clock_depth_occlusion: true,
+            clock_auto_calm_spot: true,
+            clock_show_date: true,
+            clock_use_24h: true,
+            clock_opacity: 0.90,
+            auto_extract_palette: true,
+            cache_max_entries: 40,
+            original_wallpaper_backup: None,
+        }
+    }
+}
+
+/// Configuration for zero-injection window snapping/tiling hotkeys and spacing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowTilingConfig {
+    /// Enable window snapping hotkeys (`Ctrl+Alt+Arrows`, `Ctrl+Alt+Enter`, `Ctrl+Alt+C`).
+    pub enabled: bool,
+    /// Gap between adjacent snapped windows in pixels (`0..=48`).
+    pub gap_px: i32,
+    /// Margin from monitor work-area edges in pixels (`0..=64`).
+    pub outer_margin_px: i32,
+}
+
+impl Default for WindowTilingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            gap_px: 8,
+            outer_margin_px: 8,
+        }
+    }
+}

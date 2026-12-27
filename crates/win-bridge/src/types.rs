@@ -212,3 +212,48 @@ pub enum PowerActionKind {
     /// Switch active user session.
     SwitchUser,
 }
+
+/// Window tiling / snap destination relative to the active monitor work area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WindowSnapPosition {
+    /// Left 50% of the monitor work area.
+    LeftHalf,
+    /// Right 50% of the monitor work area.
+    RightHalf,
+    /// Top 50% of the monitor work area.
+    TopHalf,
+    /// Bottom 50% of the monitor work area.
+    BottomHalf,
+    /// Top-left quadrant.
+    TopLeftQuarter,
+    /// Top-right quadrant.
+    TopRightQuarter,
+    /// Bottom-left quadrant.
+    BottomLeftQuarter,
+    /// Bottom-right quadrant.
+    BottomRightQuarter,
+    /// Fill the entire work area (respecting optional gaps/margins).
+    Maximize,
+    /// Center at a comfortable 72% × 78% footprint.
+    Center,
+    /// Restore window to normal floating state.
+    Restore,
+}
+
+/// Metadata summary of a top-level desktop window for dock previews and switcher lists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowSummary {
+    /// Raw window handle value (`HWND as isize`).
+    pub hwnd: isize,
+    /// Visible window title text.
+    pub title: String,
+    /// Win32 window class name.
+    pub class_name: String,
+    /// Owning process ID.
+    pub process_id: u32,
+    /// True if currently minimized.
+    pub minimized: bool,
+    /// True if currently maximized.
+    pub maximized: bool,
+}

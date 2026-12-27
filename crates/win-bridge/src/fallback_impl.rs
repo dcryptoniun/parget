@@ -204,3 +204,148 @@ pub fn execute_power_action(action: crate::types::PowerActionKind) -> WinBridgeR
     tracing::info!(?action, "simulated execute_power_action");
     Ok(())
 }
+
+/// Computes target snapped window geometry against the primary simulated monitor work area.
+pub fn snap_foreground_window(
+    pos: crate::types::WindowSnapPosition,
+    gap_px: i32,
+    outer_margin_px: i32,
+) -> WinBridgeResult<Rect> {
+    let work = Rect {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1032,
+    };
+    Ok(compute_snap_rect(work, pos, gap_px, outer_margin_px))
+}
+
+/// Computes the exact pixel rectangle for a [`crate::types::WindowSnapPosition`] inside `work`.
+#[must_use]
+pub fn compute_snap_rect(
+    work: Rect,
+    pos: crate::types::WindowSnapPosition,
+    gap_px: i32,
+    outer_margin_px: i32,
+) -> Rect {
+    use crate::types::WindowSnapPosition;
+    let m = outer_margin_px.max(0);
+    let g = gap_px.max(0);
+    let ux = work.x + m;
+    let uy = work.y + m;
+    let uw = (work.width - m * 2).max(200);
+    let uh = (work.height - m * 2).max(160);
+    let hw = ((uw - g) / 2).max(100);
+    let hh = ((uh - g) / 2).max(80);
+    match pos {
+        WindowSnapPosition::LeftHalf => Rect {
+            x: ux,
+            y: uy,
+            width: hw,
+            height: uh,
+        },
+        WindowSnapPosition::RightHalf => Rect {
+            x: ux + hw + g,
+            y: uy,
+            width: hw,
+            height: uh,
+        },
+        WindowSnapPosition::TopHalf => Rect {
+            x: ux,
+            y: uy,
+            width: uw,
+            height: hh,
+        },
+        WindowSnapPosition::BottomHalf => Rect {
+            x: ux,
+            y: uy + hh + g,
+            width: uw,
+            height: hh,
+        },
+        WindowSnapPosition::TopLeftQuarter => Rect {
+            x: ux,
+            y: uy,
+            width: hw,
+            height: hh,
+        },
+        WindowSnapPosition::TopRightQuarter => Rect {
+            x: ux + hw + g,
+            y: uy,
+            width: hw,
+            height: hh,
+        },
+        WindowSnapPosition::BottomLeftQuarter => Rect {
+            x: ux,
+            y: uy + hh + g,
+            width: hw,
+            height: hh,
+        },
+        WindowSnapPosition::BottomRightQuarter => Rect {
+            x: ux + hw + g,
+            y: uy + hh + g,
+            width: hw,
+            height: hh,
+        },
+        WindowSnapPosition::Maximize => Rect {
+            x: ux,
+            y: uy,
+            width: uw,
+            height: uh,
+        },
+        WindowSnapPosition::Center | WindowSnapPosition::Restore => {
+            let cw = ((uw as f32) * 0.72).round() as i32;
+            let ch = ((uh as f32) * 0.78).round() as i32;
+            Rect {
+                x: ux + (uw - cw) / 2,
+                y: uy + (uh - ch) / 2,
+                width: cw,
+                height: ch,
+            }
+        }
+    }
+}
+
+/// Returns simulated open desktop windows on non-Windows hosts.
+pub fn list_open_windows() -> WinBridgeResult<Vec<crate::types::WindowSummary>> {
+    Ok(vec![
+        crate::types::WindowSummary {
+            hwnd: 1001,
+            title: "Parget Control Hub".to_string(),
+            class_name: "PargetHubWindow".to_string(),
+            process_id: 4242,
+            minimized: false,
+            maximized: false,
+        },
+        crate::types::WindowSummary {
+            hwnd: 1002,
+            title: "Terminal — cargo test".to_string(),
+            class_name: "CASCADIA_HOSTING_WINDOW_CLASS".to_string(),
+            process_id: 5120,
+            minimized: false,
+            maximized: false,
+        },
+    ])
+}
+
+/// Simulates bringing a window handle to focus on non-Windows hosts.
+pub fn focus_window(hwnd: isize) -> WinBridgeResult<()> {
+    tracing::debug!(hwnd, "simulated focus_window");
+    Ok(())
+}
+
+/// Simulates closing a window handle politely on non-Windows hosts.
+pub fn close_window(hwnd: isize) -> WinBridgeResult<()> {
+    tracing::debug!(hwnd, "simulated close_window");
+    Ok(())
+}
+
+/// Returns empty wallpaper path on non-Windows hosts.
+pub fn get_desktop_wallpaper_path() -> WinBridgeResult<String> {
+    Ok(String::new())
+}
+
+/// Logs wallpaper path update on non-Windows hosts without modifying host desktop.
+pub fn set_desktop_wallpaper_path(path: &str) -> WinBridgeResult<()> {
+    tracing::info!(path, "simulated set_desktop_wallpaper_path");
+    Ok(())
+}

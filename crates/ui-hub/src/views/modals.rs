@@ -88,6 +88,35 @@ impl PargetHubApp {
                         "Desktop icons hidden.".to_string()
                     });
                 }
+                PaletteAction::OpenScenes => {
+                    self.tab = NavTab::Scenes;
+                }
+                PaletteAction::SnapWindow { position } => {
+                    let pos = match position.as_str() {
+                        "left" => win_bridge::WindowSnapPosition::LeftHalf,
+                        "right" => win_bridge::WindowSnapPosition::RightHalf,
+                        "top" => win_bridge::WindowSnapPosition::TopHalf,
+                        "bottom" => win_bridge::WindowSnapPosition::BottomHalf,
+                        "max" => win_bridge::WindowSnapPosition::Maximize,
+                        _ => win_bridge::WindowSnapPosition::Center,
+                    };
+                    let _ = win_bridge::snap_foreground_window(
+                        pos,
+                        self.config.window_tiling.gap_px,
+                        self.config.window_tiling.outer_margin_px,
+                    );
+                    self.status_toast = Some(format!("Snapped window: {position}"));
+                }
+                PaletteAction::RestoreOriginalWallpaper => {
+                    if let Some(orig) = self.config.ambient_scenes.original_wallpaper_backup.clone()
+                    {
+                        let _ = win_bridge::set_desktop_wallpaper_path(&orig);
+                        self.status_toast = Some(format!("Restored original wallpaper: {orig}"));
+                    } else {
+                        self.status_toast =
+                            Some("No original wallpaper backup stored yet.".to_string());
+                    }
+                }
                 PaletteAction::RestoreTaskbar => {
                     let _ = self.dock.panic_restore();
                     self.status_toast = Some("Stock Windows taskbar restored.".to_string());
