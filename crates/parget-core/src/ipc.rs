@@ -70,6 +70,10 @@ pub enum IpcCommand {
     },
     /// Restore the user's backed-up original desktop wallpaper.
     WallpaperRestoreOriginal,
+    /// Query current system font manager status.
+    FontStatus,
+    /// Restore backed-up original system fonts.
+    FontRestore,
     /// Immediately restore stock Windows taskbar (`Ctrl+Alt+Shift+R`).
     PanicRestoreTaskbar,
     /// Request live diagnostics snapshot.

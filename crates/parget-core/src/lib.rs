@@ -26,8 +26,8 @@ pub use branding::{
 pub use config::{
     AccessibilityConfig, DockConfig, DockMode, GpuPreference, IslandConfig, IslandMode,
     LockscreenConfig, MultiMonitorMode, PargetConfig, Profile, ProfileTrigger, SmartPauseRules,
-    SurfaceMaterial, ThemeConfig, UiMode, WallpaperAdjustments, WallpaperConfig, WallpaperFit,
-    WallpaperPlaylist, WidgetConfig,
+    SurfaceMaterial, SystemFontsConfig, ThemeConfig, UiMode, WallpaperAdjustments, WallpaperConfig,
+    WallpaperFit, WallpaperPlaylist, WidgetConfig,
 };
 pub use error::{PargetError, Result};
 pub use i18n::Localizer;

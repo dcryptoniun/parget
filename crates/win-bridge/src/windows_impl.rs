@@ -1025,3 +1025,307 @@ pub fn set_desktop_wallpaper_path(path: &str) -> WinBridgeResult<()> {
         .map_err(|e| WinBridgeError::OsError(format!("SPI_SETDESKWALLPAPER failed: {e}")))
     }
 }
+
+const FONTS_REG_SUBKEY: PCWSTR = w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts");
+const FONT_SUBSTITUTES_SUBKEY: PCWSTR =
+    w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontSubstitutes");
+
+fn to_wide_null(text: &str) -> Vec<u16> {
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    wide.push(0);
+    wide
+}
+
+fn read_hklm_reg_sz_values(
+    subkey: PCWSTR,
+    names: &[String],
+) -> WinBridgeResult<Vec<(String, Option<String>)>> {
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, RegCloseKey, RegOpenKeyExW,
+        RegQueryValueExW,
+    };
+    let mut key = HKEY::default();
+    // SAFETY: opens HKLM subkey read-only with 64-bit view.
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            subkey,
+            Some(0),
+            KEY_READ | KEY_WOW64_64KEY,
+            &mut key,
+        )
+    };
+    if status.is_err() {
+        return Err(WinBridgeError::OsError(format!(
+            "RegOpenKeyExW(read) failed: {status:?}"
+        )));
+    }
+    let mut results = Vec::with_capacity(names.len());
+    for name in names {
+        let wide_name = to_wide_null(name);
+        let mut size: u32 = 0;
+        // SAFETY: queries required byte length for named value.
+        let q1 = unsafe {
+            RegQueryValueExW(
+                key,
+                PCWSTR(wide_name.as_ptr()),
+                None,
+                None,
+                None,
+                Some(&mut size),
+            )
+        };
+        if q1.is_err() || size == 0 {
+            results.push((name.clone(), None));
+            continue;
+        }
+        let mut buf = vec![0u8; size as usize];
+        // SAFETY: fills allocated buffer of length `size` bytes.
+        let q2 = unsafe {
+            RegQueryValueExW(
+                key,
+                PCWSTR(wide_name.as_ptr()),
+                None,
+                None,
+                Some(buf.as_mut_ptr()),
+                Some(&mut size),
+            )
+        };
+        if q2.is_err() {
+            results.push((name.clone(), None));
+            continue;
+        }
+        let words: Vec<u16> = buf[..(size as usize).min(buf.len())]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        let end = words.iter().position(|&c| c == 0).unwrap_or(words.len());
+        results.push((name.clone(), Some(String::from_utf16_lossy(&words[..end]))));
+    }
+    // SAFETY: closes key opened above.
+    unsafe {
+        let _ = RegCloseKey(key);
+    }
+    Ok(results)
+}
+
+fn write_hklm_reg_sz_values(
+    subkey: PCWSTR,
+    entries: &[(String, Option<String>)],
+) -> WinBridgeResult<()> {
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_LOCAL_MACHINE, KEY_SET_VALUE, KEY_WOW64_64KEY, REG_SZ, RegCloseKey,
+        RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
+    };
+    let mut key = HKEY::default();
+    // SAFETY: opens HKLM subkey for value writes in 64-bit view.
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            subkey,
+            Some(0),
+            KEY_SET_VALUE | KEY_WOW64_64KEY,
+            &mut key,
+        )
+    };
+    if status.is_err() {
+        return Err(WinBridgeError::OsError(format!(
+            "RegOpenKeyExW(write) failed (administrator privileges required): {status:?}"
+        )));
+    }
+    for (name, value) in entries {
+        let wide_name = to_wide_null(name);
+        match value {
+            Some(text) => {
+                let wide_val = to_wide_null(text);
+                // SAFETY: `wide_val` is NUL-terminated UTF-16 alive for the duration of the call.
+                let bytes = unsafe {
+                    std::slice::from_raw_parts(wide_val.as_ptr().cast::<u8>(), wide_val.len() * 2)
+                };
+                // SAFETY: writes REG_SZ value to opened HKLM key.
+                let st = unsafe {
+                    RegSetValueExW(
+                        key,
+                        PCWSTR(wide_name.as_ptr()),
+                        Some(0),
+                        REG_SZ,
+                        Some(bytes),
+                    )
+                };
+                if st.is_err() {
+                    unsafe {
+                        let _ = RegCloseKey(key);
+                    }
+                    return Err(WinBridgeError::OsError(format!(
+                        "RegSetValueExW('{name}') failed: {st:?}"
+                    )));
+                }
+            }
+            None => {
+                // SAFETY: ignores missing value errors when deleting obsolete entries.
+                unsafe {
+                    let _ = RegDeleteValueW(key, PCWSTR(wide_name.as_ptr()));
+                }
+            }
+        }
+    }
+    // SAFETY: closes key opened above.
+    unsafe {
+        let _ = RegCloseKey(key);
+    }
+    Ok(())
+}
+
+/// Returns `true` when the current process runs with elevated administrator privileges.
+#[must_use]
+pub fn is_elevated_admin() -> bool {
+    use windows::Win32::UI::Shell::IsUserAnAdmin;
+    // SAFETY: stateless Win32 privilege check.
+    unsafe { IsUserAnAdmin().as_bool() }
+}
+
+/// Reads true Windows `(major_version, build_number)` from `HKLM\...\CurrentVersion`.
+#[must_use]
+pub fn windows_version_info() -> (u32, u32) {
+    let Ok(vals) = read_hklm_reg_sz_values(
+        w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"),
+        &["CurrentBuildNumber".to_string()],
+    ) else {
+        return (10, 0);
+    };
+    let build = vals
+        .first()
+        .and_then(|(_, v)| v.as_deref())
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0);
+    (10, build)
+}
+
+/// Reads values from `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts`.
+pub fn read_system_font_registry(
+    names: &[String],
+) -> WinBridgeResult<Vec<(String, Option<String>)>> {
+    read_hklm_reg_sz_values(FONTS_REG_SUBKEY, names)
+}
+
+/// Writes or deletes values under `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts`.
+pub fn write_system_font_registry(entries: &[(String, Option<String>)]) -> WinBridgeResult<()> {
+    write_hklm_reg_sz_values(FONTS_REG_SUBKEY, entries)
+}
+
+/// Reads values from `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontSubstitutes`.
+pub fn read_font_substitutes(names: &[String]) -> WinBridgeResult<Vec<(String, Option<String>)>> {
+    read_hklm_reg_sz_values(FONT_SUBSTITUTES_SUBKEY, names)
+}
+
+/// Writes or deletes values under `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontSubstitutes`.
+pub fn write_font_substitutes(entries: &[(String, Option<String>)]) -> WinBridgeResult<()> {
+    write_hklm_reg_sz_values(FONT_SUBSTITUTES_SUBKEY, entries)
+}
+
+/// Schedules a file swap during Windows boot (`MoveFileExW` with `MOVEFILE_DELAY_UNTIL_REBOOT`).
+pub fn schedule_file_replace_on_reboot(source: &Path, destination: &Path) -> WinBridgeResult<()> {
+    use windows::Win32::Storage::FileSystem::{
+        MOVEFILE_DELAY_UNTIL_REBOOT, MOVEFILE_REPLACE_EXISTING, MoveFileExW,
+    };
+    let src_w = to_wide_null(&source.to_string_lossy());
+    let dst_w = to_wide_null(&destination.to_string_lossy());
+    // SAFETY: passes valid NUL-terminated UTF-16 paths to MoveFileExW.
+    unsafe {
+        MoveFileExW(
+            PCWSTR(src_w.as_ptr()),
+            PCWSTR(dst_w.as_ptr()),
+            MOVEFILE_DELAY_UNTIL_REBOOT | MOVEFILE_REPLACE_EXISTING,
+        )
+    }
+    .map_err(|e| WinBridgeError::OsError(format!("MoveFileExW(DELAY_UNTIL_REBOOT) failed: {e}")))
+}
+
+/// Inspects `PendingFileRenameOperations` under Session Manager for queued font swaps.
+pub fn has_pending_font_file_renames(markers: &[&str]) -> WinBridgeResult<bool> {
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, RegCloseKey, RegOpenKeyExW,
+        RegQueryValueExW,
+    };
+    let mut key = HKEY::default();
+    // SAFETY: read-only access to Session Manager key.
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            w!(r"SYSTEM\CurrentControlSet\Control\Session Manager"),
+            Some(0),
+            KEY_READ | KEY_WOW64_64KEY,
+            &mut key,
+        )
+    };
+    if status.is_err() {
+        return Ok(false);
+    }
+    let mut size: u32 = 0;
+    // SAFETY: query buffer size for REG_MULTI_SZ.
+    let q1 = unsafe {
+        RegQueryValueExW(
+            key,
+            w!("PendingFileRenameOperations"),
+            None,
+            None,
+            None,
+            Some(&mut size),
+        )
+    };
+    if q1.is_err() || size == 0 {
+        unsafe {
+            let _ = RegCloseKey(key);
+        }
+        return Ok(false);
+    }
+    let mut buf = vec![0u8; size as usize];
+    // SAFETY: read REG_MULTI_SZ payload into sized buffer.
+    let q2 = unsafe {
+        RegQueryValueExW(
+            key,
+            w!("PendingFileRenameOperations"),
+            None,
+            None,
+            Some(buf.as_mut_ptr()),
+            Some(&mut size),
+        )
+    };
+    unsafe {
+        let _ = RegCloseKey(key);
+    }
+    if q2.is_err() {
+        return Ok(false);
+    }
+    let words: Vec<u16> = buf[..(size as usize).min(buf.len())]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
+        .collect();
+    let lower = String::from_utf16_lossy(&words).to_lowercase();
+    Ok(markers.iter().any(|m| lower.contains(&m.to_lowercase())))
+}
+
+/// Broadcasts `WM_FONTCHANGE` to all top-level windows with a 5-second timeout.
+pub fn broadcast_font_change() -> WinBridgeResult<bool> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_FONTCHANGE,
+    };
+    let mut result: usize = 0;
+    // SAFETY: broadcasts WM_FONTCHANGE with SMTO_ABORTIFHUNG timeout protection.
+    let ret = unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_FONTCHANGE,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            5000,
+            Some(&mut result),
+        )
+    };
+    Ok(ret.0 != 0)
+}

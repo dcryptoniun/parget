@@ -179,10 +179,104 @@ enum Commands {
         #[arg(long, default_value_t = 2.0)]
         rmse_threshold: f32,
     },
+    /// Manage system fonts (inspect TTF, auto-detect weights, build identity clones, apply/restore).
+    Font {
+        #[command(subcommand)]
+        action: FontAction,
+    },
     /// Immediately restore the stock Windows taskbar (`Ctrl+Alt+Shift+R`).
     PanicRestore,
     /// Output live hardware sensor, Recycle Bin, FFT, and backend diagnostics as JSON.
     Diag,
+}
+
+#[derive(Debug, Subcommand)]
+enum FontAction {
+    /// Show OS support, admin status, install state, backups, and active weight slots.
+    Status {
+        #[arg(long)]
+        fonts_dir: Option<PathBuf>,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        include_regional: bool,
+    },
+    /// Inspect parsed OpenType/TrueType metadata from a `.ttf` font file.
+    Inspect { path: PathBuf },
+    /// Auto-detect matching family UI, variable, and monospace weights in a font's folder.
+    Detect {
+        path: PathBuf,
+        #[arg(long)]
+        fonts_dir: Option<PathBuf>,
+    },
+    /// Build a standalone identity-cloned TrueType font (`source` glyphs with `donor` identity/metrics).
+    Build {
+        #[arg(long)]
+        source: PathBuf,
+        #[arg(long)]
+        donor: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long)]
+        no_normalize_metrics: bool,
+    },
+    /// Verify whether a target `.ttf` matches the authenticity profile of a donor `.ttf`.
+    Verify {
+        #[arg(long)]
+        target: PathBuf,
+        #[arg(long)]
+        donor: PathBuf,
+    },
+    /// Validate and preview the full system font replacement plan without writing files.
+    Plan {
+        #[arg(long)]
+        regular: PathBuf,
+        #[arg(long)]
+        mono: Option<PathBuf>,
+        #[arg(long)]
+        variable: Option<PathBuf>,
+        #[arg(long)]
+        fonts_dir: Option<PathBuf>,
+    },
+    /// Back up originals, compile identity-cloned fonts, and stage/apply them safely.
+    Apply {
+        #[arg(long)]
+        regular: PathBuf,
+        #[arg(long)]
+        mono: Option<PathBuf>,
+        #[arg(long)]
+        variable: Option<PathBuf>,
+        #[arg(long)]
+        include_regional: bool,
+        #[arg(long)]
+        no_normalize_metrics: bool,
+        #[arg(long)]
+        no_substitutes: bool,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        fonts_dir: Option<PathBuf>,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Restore backed-up original system fonts and reset `FontSubstitutes`.
+    Restore {
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        fonts_dir: Option<PathBuf>,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+    /// Display the `FontSubstitutes` registry table applied or restored by Parget.
+    Substitutes {
+        #[arg(long)]
+        restore: bool,
+        #[arg(long)]
+        fonts_dir: Option<PathBuf>,
+    },
+    /// List curated open-source font families (OFL-1.1 / Apache-2.0) suitable for UI & code.
+    Catalog,
 }
 
 #[derive(Debug, Subcommand)]
@@ -1137,6 +1231,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 std::process::exit(1);
             }
         }
+        Commands::Font { action } => {
+            handle_font_command(action)?;
+        }
         Commands::PanicRestore => {
             let _ = try_send_default(IpcCommand::PanicRestoreTaskbar);
             win_bridge::restore_stock_taskbar_raw()?;
@@ -1287,5 +1384,203 @@ ui_progress("RAM", ram / 100.0, "#818CF8");
         },
     )?;
 
+    Ok(())
+}
+
+fn make_font_workflow(
+    fonts_dir: Option<PathBuf>,
+    state_dir: Option<PathBuf>,
+) -> module_fonts::FontWorkflow {
+    let default = module_fonts::FontRuntimePaths::discover();
+    let paths = module_fonts::FontRuntimePaths::from_roots(
+        fonts_dir.unwrap_or(default.fonts_dir),
+        state_dir.unwrap_or_else(|| {
+            default
+                .state_path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or(default.backup_dir)
+        }),
+    );
+    module_fonts::FontWorkflow::new(paths)
+}
+
+fn handle_font_command(action: FontAction) -> Result<(), Box<dyn std::error::Error>> {
+    match action {
+        FontAction::Status {
+            fonts_dir,
+            state_dir,
+            include_regional,
+        } => {
+            let wf = make_font_workflow(fonts_dir, state_dir);
+            let report = wf.collect_preflight(include_regional);
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        FontAction::Inspect { path } => {
+            let meta = module_fonts::inspect_font(&path)?;
+            println!("{}", serde_json::to_string_pretty(&meta)?);
+        }
+        FontAction::Detect { path, fonts_dir } => {
+            let wf = make_font_workflow(fonts_dir, None);
+            let weights = wf.system_weights();
+            let mut sel = module_fonts::FontSelection::default();
+            let meta = sel.set_primary_font(&path, &weights)?;
+            let summary = module_fonts::validate_selection(&sel, &weights);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "primary": meta.full_name,
+                    "family": meta.family_name,
+                    "ok": summary.ok(),
+                    "errors": summary.errors,
+                    "warnings": summary.warnings,
+                    "entries": summary.entries,
+                }))?
+            );
+        }
+        FontAction::Build {
+            source,
+            donor,
+            output,
+            no_normalize_metrics,
+        } => {
+            let built =
+                module_fonts::build_system_font(&source, &donor, &output, !no_normalize_metrics)?;
+            let meta = module_fonts::inspect_font(&built)?;
+            println!(
+                "Built identity-cloned font '{}' (family='{}', upm={}, hhea={:?}/{:?}/{:?}, dsig={}, stat={})",
+                built.display(),
+                meta.family_name,
+                meta.units_per_em,
+                meta.hhea_ascent,
+                meta.hhea_descent,
+                meta.hhea_line_gap,
+                meta.has_dsig,
+                meta.has_stat
+            );
+        }
+        FontAction::Verify { target, donor } => {
+            let donor_meta = module_fonts::inspect_font(&donor)?;
+            let spec = module_fonts::AuthenticitySpec::from_metadata(&donor_meta);
+            let authentic = module_fonts::is_authentic_font(&target, &spec);
+            let target_meta = module_fonts::inspect_font(&target)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "authentic_match": authentic,
+                    "target_family": target_meta.family_name,
+                    "donor_family": donor_meta.family_name,
+                    "target_weight": target_meta.weight_class,
+                    "donor_weight": donor_meta.weight_class,
+                    "target_glyphs": target_meta.num_glyphs,
+                    "donor_glyphs": donor_meta.num_glyphs,
+                }))?
+            );
+            if !authentic {
+                std::process::exit(1);
+            }
+        }
+        FontAction::Plan {
+            regular,
+            mono,
+            variable,
+            fonts_dir,
+        } => {
+            let wf = make_font_workflow(fonts_dir, None);
+            let weights = wf.system_weights();
+            let mut sel = module_fonts::FontSelection::default();
+            sel.set_primary_font(&regular, &weights)?;
+            if let Some(m) = mono {
+                sel.set_slot_override("consolas_regular", &m)?;
+            }
+            if let Some(v) = variable {
+                sel.set_slot_override("variable", &v)?;
+            }
+            let summary = module_fonts::validate_selection(&sel, &weights);
+            let registry =
+                module_fonts::default_registry_targets(Some(&weights), &wf.paths.fonts_dir);
+            let substitutes =
+                module_fonts::targets::font_substitutes_for_apply(&wf.paths.fonts_dir);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "ok": summary.ok(),
+                    "errors": summary.errors,
+                    "warnings": summary.warnings,
+                    "entries": summary.entries,
+                    "registry_targets": registry,
+                    "font_substitutes": substitutes,
+                }))?
+            );
+            if !summary.ok() {
+                std::process::exit(1);
+            }
+        }
+        FontAction::Apply {
+            regular,
+            mono,
+            variable,
+            include_regional,
+            no_normalize_metrics,
+            no_substitutes,
+            dry_run,
+            fonts_dir,
+            state_dir,
+        } => {
+            let wf = make_font_workflow(fonts_dir, state_dir);
+            let weights = wf.system_weights();
+            let mut sel = module_fonts::FontSelection::default();
+            sel.set_primary_font(&regular, &weights)?;
+            if let Some(m) = mono {
+                sel.set_slot_override("consolas_regular", &m)?;
+            }
+            if let Some(v) = variable {
+                sel.set_slot_override("variable", &v)?;
+            }
+            let res = wf.apply(
+                &sel,
+                !no_normalize_metrics,
+                !no_substitutes,
+                include_regional,
+                dry_run,
+            );
+            println!("{}", serde_json::to_string_pretty(&res)?);
+            if !res.ok {
+                std::process::exit(1);
+            }
+        }
+        FontAction::Restore {
+            dry_run,
+            fonts_dir,
+            state_dir,
+        } => {
+            let wf = make_font_workflow(fonts_dir, state_dir);
+            let res = wf.restore(dry_run);
+            println!("{}", serde_json::to_string_pretty(&res)?);
+            if !res.ok {
+                std::process::exit(1);
+            }
+        }
+        FontAction::Substitutes { restore, fonts_dir } => {
+            if restore {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "set": module_fonts::FONT_SUBSTITUTES_RESTORE,
+                        "delete": module_fonts::FONT_SUBSTITUTES_DELETE_ON_RESTORE,
+                    }))?
+                );
+            } else {
+                let default = module_fonts::FontRuntimePaths::discover();
+                let dir = fonts_dir.unwrap_or(default.fonts_dir);
+                let subs = module_fonts::targets::font_substitutes_for_apply(&dir);
+                println!("{}", serde_json::to_string_pretty(&subs)?);
+            }
+        }
+        FontAction::Catalog => {
+            let families = module_fonts::builtin_curated_families();
+            println!("{}", serde_json::to_string_pretty(&families)?);
+        }
+    }
     Ok(())
 }

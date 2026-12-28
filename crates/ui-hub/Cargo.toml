@@ -27,6 +27,7 @@ module-widgets.workspace = true
 module-lockscreen.workspace = true
 module-flyouts.workspace = true
 module-startmenu.workspace = true
+module-fonts.workspace = true
 worker-wallpaper.workspace = true
 egui.workspace = true
 eframe.workspace = true

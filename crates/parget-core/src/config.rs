@@ -697,10 +697,46 @@ pub struct PargetConfig {
     pub ambient_scenes: crate::shell_config::AmbientSceneConfig,
     /// Zero-injection window snapping / tiling configuration.
     pub window_tiling: crate::shell_config::WindowTilingConfig,
+    /// Native system font management preferences.
+    pub system_fonts: SystemFontsConfig,
     /// Enabled plugin IDs.
     pub enabled_plugins: Vec<String>,
     /// Configured profiles.
     pub profiles: Vec<Profile>,
+}
+
+/// Configuration for Parget's System Fonts manager.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SystemFontsConfig {
+    /// Include regional East-Asian font stacks in preflight and planning.
+    pub include_regional: bool,
+    /// Scale donor vertical line metrics (`hhea` / `OS/2`) proportionally to match stock spacing.
+    pub normalize_line_metrics: bool,
+    /// Update `FontSubstitutes` so legacy dialogs and terminal fonts follow the active choice.
+    pub update_substitutes: bool,
+    /// Last selected primary regular `.ttf` file path.
+    pub last_primary_path: Option<String>,
+    /// Last selected monospace `.ttf` file path.
+    pub last_mono_path: Option<String>,
+    /// Last selected variable UI `.ttf` file path.
+    pub last_variable_path: Option<String>,
+    /// Optional custom GitHub repository (`owner/repo`) for browsing remote `.ttf` packs.
+    pub catalog_repo: Option<String>,
+}
+
+impl Default for SystemFontsConfig {
+    fn default() -> Self {
+        Self {
+            include_regional: true,
+            normalize_line_metrics: true,
+            update_substitutes: true,
+            last_primary_path: None,
+            last_mono_path: None,
+            last_variable_path: None,
+            catalog_repo: None,
+        }
+    }
 }
 
 impl Default for PargetConfig {
@@ -727,6 +763,7 @@ impl Default for PargetConfig {
             start_menu: crate::shell_config::StartMenuConfig::default(),
             ambient_scenes: crate::shell_config::AmbientSceneConfig::default(),
             window_tiling: crate::shell_config::WindowTilingConfig::default(),
+            system_fonts: SystemFontsConfig::default(),
             enabled_plugins: Vec::new(),
             profiles: builtin_profiles(),
         }

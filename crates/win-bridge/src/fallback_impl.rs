@@ -349,3 +349,62 @@ pub fn set_desktop_wallpaper_path(path: &str) -> WinBridgeResult<()> {
     tracing::info!(path, "simulated set_desktop_wallpaper_path");
     Ok(())
 }
+
+/// Always `false` on non-Windows fallback backend.
+#[must_use]
+pub fn is_elevated_admin() -> bool {
+    false
+}
+
+/// Returns `(0, 0)` on non-Windows fallback backend.
+#[must_use]
+pub fn windows_version_info() -> (u32, u32) {
+    (0, 0)
+}
+
+/// Returns `None` for each requested font registry value on non-Windows hosts.
+pub fn read_system_font_registry(
+    names: &[String],
+) -> WinBridgeResult<Vec<(String, Option<String>)>> {
+    Ok(names.iter().cloned().map(|n| (n, None)).collect())
+}
+
+/// Logs simulated font registry writes on non-Windows hosts.
+pub fn write_system_font_registry(entries: &[(String, Option<String>)]) -> WinBridgeResult<()> {
+    tracing::info!(
+        count = entries.len(),
+        "simulated write_system_font_registry"
+    );
+    Ok(())
+}
+
+/// Returns `None` for each requested `FontSubstitutes` entry on non-Windows hosts.
+pub fn read_font_substitutes(names: &[String]) -> WinBridgeResult<Vec<(String, Option<String>)>> {
+    Ok(names.iter().cloned().map(|n| (n, None)).collect())
+}
+
+/// Logs simulated `FontSubstitutes` writes on non-Windows hosts.
+pub fn write_font_substitutes(entries: &[(String, Option<String>)]) -> WinBridgeResult<()> {
+    tracing::info!(count = entries.len(), "simulated write_font_substitutes");
+    Ok(())
+}
+
+/// Logs simulated reboot-deferred font file replacement on non-Windows hosts.
+pub fn schedule_file_replace_on_reboot(source: &Path, destination: &Path) -> WinBridgeResult<()> {
+    tracing::info!(
+        source = %source.display(),
+        destination = %destination.display(),
+        "simulated schedule_file_replace_on_reboot"
+    );
+    Ok(())
+}
+
+/// Always returns `Ok(false)` on non-Windows hosts.
+pub fn has_pending_font_file_renames(_markers: &[&str]) -> WinBridgeResult<bool> {
+    Ok(false)
+}
+
+/// Returns `Ok(false)` on non-Windows hosts where `WM_FONTCHANGE` is absent.
+pub fn broadcast_font_change() -> WinBridgeResult<bool> {
+    Ok(false)
+}

@@ -4,6 +4,7 @@ mod activity;
 mod diagnostics;
 mod dock;
 mod flyouts;
+pub(crate) mod fonts;
 mod island;
 mod lockscreen;
 mod modals;

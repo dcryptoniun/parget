@@ -39,6 +39,7 @@ pub enum NavTab {
     Lockscreen,
     Plugins,
     Themes,
+    Fonts,
     Profiles,
     Store,
     Diagnostics,
@@ -46,7 +47,7 @@ pub enum NavTab {
 }
 
 impl NavTab {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 17] = [
         Self::Overview,
         Self::Island,
         Self::Dock,
@@ -59,6 +60,7 @@ impl NavTab {
         Self::Lockscreen,
         Self::Plugins,
         Self::Themes,
+        Self::Fonts,
         Self::Profiles,
         Self::Store,
         Self::Diagnostics,
@@ -79,6 +81,7 @@ impl NavTab {
             Self::Lockscreen => "nav-lockscreen",
             Self::Plugins => "nav-plugins",
             Self::Themes => "nav-themes",
+            Self::Fonts => "nav-fonts",
             Self::Profiles => "nav-profiles",
             Self::Store => "nav-store",
             Self::Diagnostics => "nav-diagnostics",
@@ -154,6 +157,8 @@ pub struct PargetHubApp {
     pub(crate) last_scene_palette: Option<worker_wallpaper::ExtractedPalette>,
     pub(crate) open_windows: Vec<win_bridge::WindowSummary>,
     pub(crate) top_processes: Vec<data_engine::ProcessSnapshot>,
+    // System Fonts Manager
+    pub(crate) fonts: crate::views::fonts::FontManagerState,
 }
 
 impl PargetHubApp {
@@ -260,6 +265,10 @@ impl PargetHubApp {
             config.wallpaper.monitor_mode,
         );
         let initial_dir = resolve_quick_folder(QuickFolderKind::Home);
+        let fonts = crate::views::fonts::FontManagerState::new(
+            config.system_fonts.include_regional,
+            config.system_fonts.catalog_repo.as_deref(),
+        );
 
         Self {
             config,
@@ -338,6 +347,7 @@ impl PargetHubApp {
             last_scene_palette: None,
             open_windows: Vec::new(),
             top_processes: Vec::new(),
+            fonts,
         }
     }
 
@@ -614,6 +624,22 @@ impl PargetHubApp {
                 IpcCommand::PaletteToggle => {
                     self.palette_open = !self.palette_open;
                 }
+                IpcCommand::FontStatus => {
+                    self.fonts
+                        .refresh_preflight(self.config.system_fonts.include_regional);
+                    self.tab = NavTab::Fonts;
+                    self.status_toast = Some(format!(
+                        "IPC: fonts state = {}",
+                        self.fonts.preflight.install_state.label()
+                    ));
+                }
+                IpcCommand::FontRestore => {
+                    let res = self.fonts.workflow.restore(false);
+                    self.status_toast = Some(format!("IPC: {}", res.message));
+                    self.fonts.last_result = Some(res);
+                    self.fonts
+                        .refresh_preflight(self.config.system_fonts.include_regional);
+                }
                 IpcCommand::PanicRestoreTaskbar => {
                     let _ = self.dock.panic_restore();
                     self.status_toast = Some("IPC: stock Windows taskbar restored.".to_string());
@@ -778,6 +804,7 @@ impl eframe::App for PargetHubApp {
                 NavTab::Lockscreen => self.view_lockscreen(ui),
                 NavTab::Plugins => self.view_plugins(ui),
                 NavTab::Themes => self.view_themes(ui, &ctx),
+                NavTab::Fonts => self.view_fonts(ui),
                 NavTab::Profiles => self.view_profiles(ui, &ctx),
                 NavTab::Store => self.view_store(ui),
                 NavTab::Diagnostics => self.view_diagnostics(ui),

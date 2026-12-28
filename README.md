@@ -29,6 +29,7 @@ Parget (`com.mayank.parget` / MSIX: `mayank.parget`) is a 100% native Rust, zero
 | `module-dock` | Glass Dock (spring magnification), Modern Taskbar, Top Status Bar (YASB-style), TranslucentTB-style context-aware surfaces, `SHAppBarMessage` reservation |
 | `module-widgets` | Desktop widget canvas, Meters (Text, Shapes, Arcs/Gauges, Bars, Histograms, Images, Icons, Buttons, Sliders), snap-to-grid, Widget Studio model, `.pgskin` export/import |
 | `module-lockscreen` | Two-tier safe lockscreen (WinRT dynamic lockscreen wallpaper compositor + ambient screensaver state/layout) |
+| `module-fonts` | System Fonts manager: pure-Rust TrueType (`sfnt`) inspector, identity cloner, line-metric normalizer, sibling weight auto-detection, verified backup/apply/restore workflow, and curated open-source font catalog |
 | `ui-hub` | Native `eframe`/`egui` Control Hub, `.pg*` Package Installer modal, Community Registry browser, Tray controller, Auto-Updater with rollback, Quick Command Palette (`Alt+Space`), Simple/Power mode |
 | `worker-wallpaper` | Isolated `wgpu` wallpaper renderer (WGSL shaders with Shadertoy-compatible uniforms, video frame pipeline, 2.5D depth parallax, smart pause rules, GPU-to-CPU fallback) |
 | `worker-screensaver` | Native screensaver binary (`parget-saver` / `parget-saver.scr` CLI flags `/s`, `/c`, `/p`) |
