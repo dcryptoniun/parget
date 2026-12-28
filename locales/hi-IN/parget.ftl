@@ -14,6 +14,7 @@ nav-activity = गतिविधि और विंडो
 nav-lockscreen = लॉकस्क्रीन
 nav-plugins = प्लगइन्स
 nav-themes = थीम्स
+nav-fonts = सिस्टम फ़ॉन्ट्स
 nav-profiles = प्रोफाइल्स
 nav-store = कम्युनिटी रजिस्ट्री
 nav-diagnostics = डायग्नोस्टिक्स

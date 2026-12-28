@@ -2321,6 +2321,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "module-fonts"
+version = "0.3.0"
+dependencies = [
+ "chrono",
+ "hex",
+ "parget-core",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.24",
+ "tracing",
+ "win-bridge",
+]
+
+[[package]]
 name = "module-island"
 version = "0.3.0"
 dependencies = [
@@ -2994,6 +3010,7 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "module-flyouts",
+ "module-fonts",
  "module-lockscreen",
  "module-startmenu",
  "module-widgets",
@@ -4341,6 +4358,7 @@ dependencies = [
  "egui",
  "module-dock",
  "module-flyouts",
+ "module-fonts",
  "module-island",
  "module-lockscreen",
  "module-startmenu",

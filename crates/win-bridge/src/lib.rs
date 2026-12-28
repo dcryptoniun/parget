@@ -229,6 +229,58 @@ pub fn set_native_lockscreen_image(image_path: &std::path::Path) -> WinBridgeRes
     platform::set_native_lockscreen_image(image_path)
 }
 
+/// Returns `true` when running with elevated administrator privileges.
+#[must_use]
+pub fn is_elevated_admin() -> bool {
+    platform::is_elevated_admin()
+}
+
+/// Returns `(major_version, build_number)` on Windows, or `(0, 0)` on non-Windows hosts.
+#[must_use]
+pub fn windows_version_info() -> (u32, u32) {
+    platform::windows_version_info()
+}
+
+/// Reads named values from `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts`.
+pub fn read_system_font_registry(
+    names: &[String],
+) -> WinBridgeResult<Vec<(String, Option<String>)>> {
+    platform::read_system_font_registry(names)
+}
+
+/// Writes or deletes named values under `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts`.
+pub fn write_system_font_registry(entries: &[(String, Option<String>)]) -> WinBridgeResult<()> {
+    platform::write_system_font_registry(entries)
+}
+
+/// Reads named values from `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontSubstitutes`.
+pub fn read_font_substitutes(names: &[String]) -> WinBridgeResult<Vec<(String, Option<String>)>> {
+    platform::read_font_substitutes(names)
+}
+
+/// Writes or deletes named values under `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontSubstitutes`.
+pub fn write_font_substitutes(entries: &[(String, Option<String>)]) -> WinBridgeResult<()> {
+    platform::write_font_substitutes(entries)
+}
+
+/// Schedules a file replacement on the next Windows reboot (`MOVEFILE_DELAY_UNTIL_REBOOT`).
+pub fn schedule_file_replace_on_reboot(
+    source: &std::path::Path,
+    destination: &std::path::Path,
+) -> WinBridgeResult<()> {
+    platform::schedule_file_replace_on_reboot(source, destination)
+}
+
+/// Checks whether `PendingFileRenameOperations` contains any of the specified lowercase markers.
+pub fn has_pending_font_file_renames(markers: &[&str]) -> WinBridgeResult<bool> {
+    platform::has_pending_font_file_renames(markers)
+}
+
+/// Broadcasts `WM_FONTCHANGE` to top-level windows with timeout safety.
+pub fn broadcast_font_change() -> WinBridgeResult<bool> {
+    platform::broadcast_font_change()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

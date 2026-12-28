@@ -17,6 +17,7 @@ nav-activity = Activity & Windows
 nav-lockscreen = Lockscreen
 nav-plugins = Plugins
 nav-themes = Themes
+nav-fonts = System Fonts
 nav-profiles = Profiles
 nav-store = Community Registry
 nav-diagnostics = Diagnostics

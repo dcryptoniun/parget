@@ -12,6 +12,7 @@ members = [
     "crates/module-lockscreen",
     "crates/module-flyouts",
     "crates/module-startmenu",
+    "crates/module-fonts",
     "crates/ui-hub",
     "crates/worker-wallpaper",
     "crates/worker-screensaver",
@@ -49,6 +50,7 @@ module-widgets = { path = "crates/module-widgets" }
 module-lockscreen = { path = "crates/module-lockscreen" }
 module-flyouts = { path = "crates/module-flyouts" }
 module-startmenu = { path = "crates/module-startmenu" }
+module-fonts = { path = "crates/module-fonts" }
 worker-wallpaper = { path = "crates/worker-wallpaper" }
 
 # Serialization & config

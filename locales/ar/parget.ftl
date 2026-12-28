@@ -14,6 +14,7 @@ nav-activity = النشاط والنوافذ
 nav-lockscreen = شاشة القفل
 nav-plugins = الإضافات
 nav-themes = السمات
+nav-fonts = خطوط النظام
 nav-profiles = الملفات الشخصية
 nav-store = سجل المجتمع
 nav-diagnostics = التشخيص

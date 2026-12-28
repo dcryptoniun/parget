@@ -86,6 +86,9 @@ impl PargetHubApp {
             if ui.button("Activity & Windows").clicked() {
                 self.tab = crate::app::NavTab::Activity;
             }
+            if ui.button("System Fonts").clicked() {
+                self.tab = crate::app::NavTab::Fonts;
+            }
             if ui.button("Night Light").clicked() {
                 let _ = win_bridge::shell_open("ms-settings:nightlight");
                 self.status_toast = Some("Opened Night Light settings.".to_string());
